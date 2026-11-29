@@ -4,7 +4,7 @@
 
 import { computed, reactive } from 'vue'
 
-import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
+import { invoke } from '@tauri-apps/api/core'
 import { Logger } from '@/utils/logger'
 
 import { fetchMediaCard } from '@/api/anilist-media'
@@ -118,6 +118,15 @@ function say(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+interface NetReply {
+  status: number
+  statusText: string
+  headers: Record<string, string>
+  text: string | null
+  bytesBase64: string | null
+  url: string
+}
+
 async function fetchPage(page: string, init?: PageRequestInit): Promise<string> {
   let referer = 'https://v6.hentasis.me/'
   try {
@@ -126,19 +135,28 @@ async function fetchPage(page: string, init?: PageRequestInit): Promise<string> 
     // оставить запасной
   }
 
-  const res = await tauriFetch(page, {
-    method: init?.method ?? 'GET',
-    headers: {
-      Referer: referer,
-      'Accept-Language': 'ru,en;q=0.8',
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  const res = await invoke<NetReply>('animori_http_request', {
+    request: {
+      url: page,
+      method: init?.method ?? 'GET',
+      headers: {
+        Referer: referer,
+        'Accept-Language': 'ru,en;q=0.8',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      },
+      body: init?.body ?? null,
+      timeout_ms: 20_000,
     },
-    body: init?.body,
-    signal: AbortSignal.timeout(20_000),
   })
-  if (!res.ok) throw new Error(`Сайт ответил HTTP ${res.status} (${page})`)
-  return res.text()
+
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(`Сайт ответил HTTP ${res.status} (${page})`)
+  }
+  if (res.text === null) {
+    throw new Error(`Пустой ответ (${page})`)
+  }
+  return res.text
 }
 
 async function loadSubtitleCues(
