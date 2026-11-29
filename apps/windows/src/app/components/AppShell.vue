@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Рамка окна — рельс меню, шапка, сменный экран; о экранах знает только имена из routes.ts. Рельс всегда сложен: раскрывается под курсором или фокусом поверх сетки; мышью фокус снимается сразу.
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 
-import { APPEARANCES, appearance, setAppearance } from '../appearance'
+import { APPEARANCES, appearance, setAppearance, setVisualTheme, visualTheme } from '../appearance'
 import { currentRoute, goBack, navigate, navDirection } from '../router'
 import { MENU, SCREEN_TITLES } from '../router/routes'
 
@@ -68,10 +68,19 @@ function restoreScroll(top: number): void {
 }
 
 // post: место возвращается после отрисовки нового экрана, иначе прокручивать некуда.
+function rememberScroll(): void {
+  scrollByScreen.set(active.value, window.scrollY)
+}
+
+onMounted(() => {
+  window.addEventListener('scroll', rememberScroll, { passive: true })
+})
+
 watch(
   active,
   (next, prev) => {
-    scrollByScreen.set(prev, window.scrollY)
+    // Scroll is recorded continuously; the route transition may already have moved the document.
+    scrollByScreen.set(prev, scrollByScreen.get(prev) ?? window.scrollY)
     scrollStop?.()
 
     window.scrollTo(0, 0)
@@ -84,6 +93,7 @@ watch(
 
 onBeforeUnmount(() => {
   scrollStop?.()
+  window.removeEventListener('scroll', rememberScroll)
 })
 
 /** Выбор пункта меню: у клавиатуры detail нулевой, и фокус остаётся на кнопке; мыши фокус не нужен. */
@@ -175,6 +185,27 @@ function onReload(): void {
             @click="setAppearance(item.name)"
           >
             <span aria-hidden="true">{{ item.mark }}</span>
+          </button>
+        </div>
+
+        <div class="am-family" role="group" aria-label="Семейство интерфейса">
+          <button
+            class="am-family__btn"
+            :class="{ 'am-family__btn--on': visualTheme === 'standard' }"
+            type="button"
+            :aria-pressed="visualTheme === 'standard'"
+            @click="setVisualTheme('standard')"
+          >
+            Стандартная
+          </button>
+          <button
+            class="am-family__btn"
+            :class="{ 'am-family__btn--on': visualTheme === 'lain' }"
+            type="button"
+            :aria-pressed="visualTheme === 'lain'"
+            @click="setVisualTheme('lain')"
+          >
+            Lain
           </button>
         </div>
 
@@ -270,7 +301,7 @@ function onReload(): void {
 
 /* На AMOLED ореол убирается: знак там сам тёмный, и свечение вокруг него
    на чистом чёрном читается грязным пятном. */
-:global([data-am-skin='amoled']) .am-side__logo {
+:global(html[data-am-skin='amoled']) .am-side__logo {
   box-shadow: none;
 }
 
@@ -521,6 +552,44 @@ function onReload(): void {
 
 .am-top__gap {
   flex: 1;
+}
+
+/* Family selector remains part of the standard header; Lain only changes its
+   visual tokens in styles/lain.css. */
+.am-family {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+  align-items: center;
+  padding: 3px;
+  background: var(--am-fill-1);
+  border: 1px solid var(--am-line-soft);
+  border-radius: var(--am-r-cap);
+}
+
+.am-family__btn {
+  min-width: 96px;
+  min-height: 34px;
+  padding: 0 13px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--am-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--am-r-cap);
+}
+
+.am-family__btn:hover,
+.am-family__btn:focus-visible {
+  color: var(--am-text);
+  background: var(--am-fill-2);
+}
+
+.am-family__btn--on {
+  color: var(--am-text);
+  background: var(--am-fill-3);
+  box-shadow: inset 0 0 0 1px var(--am-line-soft);
 }
 
 /* Переключатель тем: три знака в одной капсуле. Подписи живут в подсказке:

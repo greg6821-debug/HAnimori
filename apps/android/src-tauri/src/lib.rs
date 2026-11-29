@@ -1,5 +1,6 @@
 // Главное окно грузит свою сборку (dist/app), а не чужой сайт. Метка «main» нужна capabilities/default.json, а окно создаётся здесь: способ создания один и в одном месте.
 
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 use tauri_plugin_opener::OpenerExt;
 
@@ -30,8 +31,15 @@ mod export;
 // Прокси для трафика окна. Без cfg сознательно: чтение настроек везде одинаково, а разница в применении спрятана в модуле — на Linux будет предупреждение в журнале.
 mod proxy;
 
-// Секреты в хранилище: шифрация DPAPI для пропуска облака на Windows, прозрачный passthrough на прочих платформах.
+// Хранилище секретов (SecretStore): пропуски и пароль прокси шифром Android Keystore. Окно их не видит.
 mod secrets;
+
+// Запросы окна к внешним API (IBridge.http): прокси с паролем собирает Rust, адрес сверяется со списком hosts.rs.
+mod hosts;
+mod net;
+
+// Облачная копия: пропуск Яндекс Диска читается и подставляется только здесь.
+mod cloud;
 
 /// Что запоминается между запусками. Не StateFlags::all(): сохранённый VISIBLE даёт запуск без окна, а из FULLSCREEN нечем выйти. Флаги общие: это один параметр плагина.
 #[cfg(desktop)]
@@ -54,17 +62,46 @@ fn animori_restart(app: AppHandle) -> Result<(), String> {
 
 /// Открывает адрес в браузере по умолчанию. Схема проверяется здесь, а не на доверии к вызывающему: разметка не должна открыть что угодно.
 #[tauri::command]
-fn animori_open_external(app: AppHandle, url: String) -> Result<(), String> {
-    let trimmed = url.trim();
+async fn animori_open_external(
+    app: AppHandle,
+    window: WebviewWindow,
+    url: String,
+    confirm: Option<bool>,
+) -> Result<(), String> {
+    let (validated, needs_confirmation) =
+        net::prepare_external_url(&url, confirm.unwrap_or(false))?;
 
-    let lowered = trimmed.to_ascii_lowercase();
-    if !(lowered.starts_with("https://") || lowered.starts_with("http://")) {
-        return Err(format!("Схема адреса не разрешена: {trimmed}"));
+    if needs_confirmation {
+        static PENDING: tauri::async_runtime::Mutex<()> =
+            tauri::async_runtime::Mutex::const_new(());
+        let Ok(_guard) = PENDING.try_lock() else {
+            return Ok(());
+        };
+        let dialog = app
+            .dialog()
+            .message(validated.origin().ascii_serialization())
+            .title("Открыть сторонний сайт?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Открыть".to_string(),
+                "Отмена".to_string(),
+            ));
+        #[cfg(desktop)]
+        let dialog = dialog.parent(&window);
+        #[cfg(mobile)]
+        let _ = window;
+
+        let (send, mut answer) = tauri::async_runtime::channel(1);
+        dialog.show(move |accepted| {
+            let _ = send.try_send(accepted);
+        });
+        if answer.recv().await != Some(true) {
+            return Ok(());
+        }
     }
 
-    // None во втором аргументе — «браузер по умолчанию».
     app.opener()
-        .open_url(trimmed, None::<&str>)
+        .open_url(validated.as_str(), None::<&str>)
         .map_err(|e| e.to_string())
 }
 
@@ -83,9 +120,10 @@ pub fn run() {
 
     builder
         .plugin(tauri_plugin_clipboard_manager::init())
-        .manage(anilist::AniListClientState::default())
         .plugin(tauri_plugin_store::Builder::new().build())
-        .plugin(tauri_plugin_http::init())
+        // Шифр секретов: ключ AES-GCM в Android Keystore (SecretPlugin.kt). Окну прав на плагин нет.
+        .plugin(secrets::plugin("com.foulnike.animori.mobile"))
+        // Плагин HTTP окну больше не выдан: запросы окна идут командой net.rs, крейт нужен ради reqwest.
         // Плагин открывает адреса в системных приложениях и нужен только со стороны Rust: opener:allow-open-url, выданный окну, открыл бы что угодно любому коду в нём.
         .plugin(tauri_plugin_opener::init())
         // Родные окна выбора папки для выгрузки и трека (export.rs). Дёргается только из Rust: dialog:default означал бы право открывать окна выбора без нашего ведома.
@@ -107,7 +145,19 @@ pub fn run() {
             export::animori_export_pick_dir,
             export::animori_export_write,
             proxy::animori_proxy_status,
-            proxy::animori_proxy_probe
+            proxy::animori_proxy_probe,
+            proxy::animori_proxy_password_status,
+            proxy::animori_proxy_password_set,
+            net::animori_http_request,
+            cloud::animori_cloud_status,
+            cloud::animori_cloud_connect,
+            cloud::animori_cloud_delete,
+            cloud::animori_cloud_check,
+            cloud::animori_cloud_stat,
+            cloud::animori_cloud_save,
+            cloud::animori_cloud_restore,
+            cloud::animori_cloud_share,
+            cloud::animori_cloud_unshare
         ])
         .setup(|app| {
             let log_level = if cfg!(debug_assertions) {
@@ -139,6 +189,9 @@ pub fn run() {
 
             // Прокси — СТРОГО до первого окна: движок читает аргументы один раз. Здесь же заводится ProxyState, без которого animori_proxy_status не ответит.
             proxy::apply_to_webview(app.handle());
+
+            // Открытые секреты прежних сборок — в шифр сразу, в фоне: шифр ждёт главный поток.
+            secrets::spawn_migration(app.handle().clone());
 
             // WebviewUrl::default() — index.html из frontendDist, наша сборка dist/app. На телевизере окно создаёт активность, метка «main» — её ждут capabilities.
             #[cfg(desktop)]

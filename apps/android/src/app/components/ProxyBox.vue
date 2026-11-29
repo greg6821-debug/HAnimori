@@ -13,7 +13,13 @@ import {
   type ProxyConfig,
   type ProxyKind,
 } from '@/core/proxy'
-import { proxyRestartNeeded, readProxyConfig, saveProxyField } from '@/core/proxy-settings'
+import {
+  proxyPasswordSet,
+  proxyRestartNeeded,
+  readProxyConfig,
+  saveProxyField,
+  saveProxyPassword,
+} from '@/core/proxy-settings'
 
 import { restoreFocus } from '../focus-return'
 import { isWeakPlatform } from '../platform'
@@ -36,7 +42,10 @@ const enabled = ref(DEFAULT_PROXY.enabled)
 const kind = ref(DEFAULT_PROXY.kind)
 const host = ref(DEFAULT_PROXY.host)
 const login = ref(DEFAULT_PROXY.login)
-const password = ref(DEFAULT_PROXY.password)
+/** Черновик пароля. Сохранённый пароль окно не получает: поле только для записи. */
+const password = ref('')
+/** Задан ли пароль в оболочке — единственное, что окно о нём знает. */
+const passwordSet = ref(false)
 const bypass = ref(DEFAULT_PROXY.bypass)
 
 /** Порт отдельной строкой, а не числом: поле можно стереть целиком, а normalizeProxyPort
@@ -65,7 +74,6 @@ function currentConfig(): ProxyConfig {
     host: host.value.trim(),
     port: normalizeProxyPort(portDraft.value),
     login: login.value.trim(),
-    password: password.value,
     bypass: bypass.value,
   }
 }
@@ -79,10 +87,6 @@ const needsRestart = computed(
   () =>
     !isWeakPlatform() && status.value !== null && proxyRestartNeeded(status.value, currentConfig()),
 )
-
-/** Пароль лежит в файле настроек открытым текстом — сказать об этом надо до ввода, а не после.
- * Условие «поле не пустое»: предупреждение на пустом поле читают один раз и больше не читают. */
-const hasPassword = computed(() => password.value.length > 0)
 
 /** SOCKS5 с логином: движок окна учётные данные для этого вида не принимает, а запросы
  * программы — принимает. Сказать стоит: иначе решат, что не работает вся настройка. */
@@ -126,8 +130,8 @@ async function loadConfig(): Promise<void> {
     // Ноль значит «значения нет»: показать ноль — соврать про адрес.
     portDraft.value = config.port === 0 ? '' : String(config.port)
     login.value = config.login
-    password.value = config.password
     bypass.value = config.bypass
+    passwordSet.value = await proxyPasswordSet()
   } catch (e) {
     error.value = 'Настройки не прочитаны — поля показывают значения по умолчанию. ' + describe(e)
   }
@@ -189,7 +193,25 @@ function onLogin(): void {
 
 /// Пароль не обрезается: пробел по краям в нём законен, а тихая правка дала бы отказ авторизации без единого слова о причине.
 function onPassword(): void {
-  void saveProxyField('password', password.value)
+  const draft = password.value
+  if (draft === '') return
+
+  void saveProxyPassword(draft).then((set) => {
+    if (set === null) {
+      error.value = 'Пароль прокси не сохранён — подробности в журнале.'
+      return
+    }
+    passwordSet.value = set
+    password.value = ''
+  })
+}
+
+/** Стирает сохранённый пароль: пустое поле само по себе ничего не стирает. */
+function onPasswordClear(): void {
+  password.value = ''
+  void saveProxyPassword('').then((set) => {
+    if (set !== null) passwordSet.value = set
+  })
 }
 
 function onBypass(): void {
@@ -321,7 +343,7 @@ onMounted(() => {
           v-model="login"
           class="am-input"
           type="text"
-          placeholder="Логин, если прокси его требует"
+          placeholder="Логин (необязательно)"
           @change="onLogin"
         />
       </label>
@@ -331,7 +353,8 @@ onMounted(() => {
           v-model="password"
           class="am-input"
           type="password"
-          placeholder="Пароль"
+          autocomplete="new-password"
+          :placeholder="passwordSet ? 'Новый пароль' : 'Пароль'"
           @change="onPassword"
         />
       </label>
@@ -351,24 +374,21 @@ onMounted(() => {
       </label>
     </div>
 
-    <p class="am-meta">
-      Адреса в обход прокси — через запятую или с новой строки. Пустое поле значит «через прокси
-      идёт всё».
-    </p>
+    <p class="am-meta">Адреса в обход прокси можно разделять запятыми или переносами строк.</p>
 
     <p v-if="badConfig" class="am-warn">
-      Прокси включён, но адрес или порт заданы неверно — трафик пойдёт напрямую.
+      Проверьте адрес и порт. Сейчас используется прямое подключение.
     </p>
 
-    <p v-if="hasPassword" class="am-warn">
-      Пароль лежит в файле настроек открытым текстом: не вводите здесь пароль, который значит что-то
-      ещё. Окно авторизуется у прокси само, второй раз его вводить не придётся.
+    <p v-if="passwordSet" class="am-meta">
+      <button class="am-btn am-btn--ghost" type="button" @click="onPasswordClear">
+        Стереть пароль
+      </button>
     </p>
 
     <p v-if="socksWithAuth" class="am-warn">
-      SOCKS5 с логином движок окна не поддерживает: страница пойдёт через такой прокси без
-      авторизации и, скорее всего, получит отказ. Запросы AniMori логин и пароль используют, поэтому
-      источники продолжат работать.
+      Для страниц приложения нужен SOCKS5 без авторизации. Запросы к источникам поддерживают логин и
+      пароль.
     </p>
 
     <!-- Строка состояния: подпись сверху, ответ снизу (длинный, переносится). -->
@@ -378,9 +398,7 @@ onMounted(() => {
     </div>
 
     <p v-if="needsRestart" class="am-warn">
-      Изменения сохранены и дойдут до окна только с новым запуском: ключи запуска движок читает один
-      раз, при создании окна. Перезагрузка страницы здесь не поможет — она обновит разметку, а
-      движок останется с прежним адресом.
+      Перезапустите AniMori, чтобы применить настройки прокси.
     </p>
 
     <div class="am-row">
@@ -388,13 +406,7 @@ onMounted(() => {
         {{ checking ? 'Проверяем…' : 'Проверить сейчас' }}
       </button>
 
-      <button
-        v-if="needsRestart"
-        v-tip="'Перезапустить программу, чтобы новый адрес дошёл до окна'"
-        class="am-btn"
-        type="button"
-        @click="onRestart"
-      >
+      <button v-if="needsRestart" class="am-btn" type="button" @click="onRestart">
         Перезапустить
       </button>
     </div>

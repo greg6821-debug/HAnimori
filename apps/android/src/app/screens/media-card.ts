@@ -1,7 +1,16 @@
 // Состояние списка — из памяти коллекции, а не из ответа: список односторонний, правда живёт здесь.
 // Возврат назад ничего не добирает; чужие службы спрашиваем о плитках, попавших в окно (v-seen).
 
-import { computed, nextTick, onScopeDispose, ref, type ComputedRef, type Ref } from 'vue'
+import {
+  computed,
+  nextTick,
+  onScopeDispose,
+  ref,
+  useTemplateRef,
+  type ComputedRef,
+  type Ref,
+  type ShallowRef,
+} from 'vue'
 
 import { fetchMediaCard, type MediaCard } from '@/api/anilist-media'
 import { setupVideoSources } from '@/api/video-sources'
@@ -29,7 +38,7 @@ import { studioLogos } from '@/core/studio-logos'
 import { Logger } from '@/utils/logger'
 
 import { formatWord, statusWord } from '../labels'
-import { mediaSourceName } from '../media-links'
+import { mediaLinks, type MediaLink } from '@/core/media-links'
 import { navigate } from '../router'
 
 /** Пауза перед заказом меток показанным частям франшизы: прокрутка приводит их по несколько разом,
@@ -81,7 +90,7 @@ export interface MediaCardView {
   card: Ref<MediaCard | null>
   busy: Ref<boolean>
   trouble: Ref<string>
-  franList: Ref<HTMLElement | null>
+  franList: Readonly<ShallowRef<HTMLElement | null>>
   status: ComputedRef<string>
   score10: ComputedRef<number>
   progress: ComputedRef<number>
@@ -100,7 +109,7 @@ export interface MediaCardView {
   /** Описание ещё не приехало: вместо текста показывается заглушка. */
   aboutWait: ComputedRef<boolean>
   /** Название источника описания текстом: пустая строка — источник не назван. */
-  aboutSource: ComputedRef<string>
+  aboutLinks: ComputedRef<MediaLink[]>
   facts: ComputedRef<string[]>
   ratings: ComputedRef<Rating[]>
   mineFacts: ComputedRef<MineFact[]>
@@ -178,7 +187,7 @@ export function useMediaCard(mediaId: Ref<number>): MediaCardView {
   const nameStamp = ref(0)
 
   /** Полка франшизы: к нынешнему аниме она прокручивается сама. */
-  const franList = ref<HTMLElement | null>(null)
+  const franList = useTemplateRef<HTMLElement>('franList')
 
   /** Счётчик правок этого показа: заставляет пересчитать взятое из памяти. */
   const editStamp = ref(0)
@@ -332,15 +341,17 @@ export function useMediaCard(mediaId: Ref<number>): MediaCardView {
    *  «описаний нет». */
   const aboutWait = computed<boolean>(() => ruState.value === 'wait')
 
-  /** Бледная строка под описанием: откуда взят текст. Названием, а не ссылкой —
-   *  открывать адрес на телевизоре нечем, а подчёркнутая подпись, которая ничего не
-   *  делает, читается как поломка. Сбор названия — в media-links.ts. */
-  const aboutSource = computed<string>(() =>
-    mediaSourceName({
+  const aboutLinks = computed(() => {
+    const found = card.value
+    if (found === null) return []
+
+    return mediaLinks({
+      mediaId: found.mediaId,
+      malId: found.malId,
       sourceUrl: russian.value?.url ?? null,
       sourceName: russian.value?.sourceName ?? null,
-    }),
-  )
+    })
+  })
 
   /** Факты пилюлями под названием: только то, что сервер впрямь назвал. */
   const facts = computed<string[]>(() => {
@@ -411,6 +422,7 @@ export function useMediaCard(mediaId: Ref<number>): MediaCardView {
     return keepAllowed(
       works.filter((w) => w.type !== 'MANGA'),
       (w) => w.isAdult,
+      (w) => (w.regulated ? [{ name: 'regulated', rank: 100 }] : null),
     )
   })
 
@@ -421,6 +433,7 @@ export function useMediaCard(mediaId: Ref<number>): MediaCardView {
     return hiddenCount(
       works.filter((w) => w.type !== 'MANGA'),
       (w) => w.isAdult,
+      (w) => (w.regulated ? [{ name: 'regulated', rank: 100 }] : null),
     )
   })
 
@@ -814,7 +827,7 @@ export function useMediaCard(mediaId: Ref<number>): MediaCardView {
     progressText,
     about,
     aboutWait,
-    aboutSource,
+    aboutLinks,
     facts,
     ratings,
     mineFacts,

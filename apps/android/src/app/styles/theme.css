@@ -2,6 +2,7 @@
    вспыхнет белым. --am-accent-rgb держит триплет «r,g,b», а --am-accent — готовый hex. */
 
 :root {
+  --am-on-accent: #07111f;
   /* Формы. Кроме обычных радиусов есть три несимметричные: сетка из
      одинаковых скруглённых прямоугольников читается шаблоном. */
   --am-r-s: 10px;
@@ -31,9 +32,9 @@
 
   /* Движение. Одни и те же длительности на всё приложение: разнобой
      в 0.12s и 0.16s по файлам читался дёрганьем. */
-  --am-fast: 0.14s;
-  --am-mid: 0.28s;
-  --am-slow: 0.55s;
+  --am-fast: 0.18s;
+  --am-mid: 0.38s;
+  --am-slow: 0.72s;
   --am-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
   --am-ease-soft: cubic-bezier(0.4, 0, 0.2, 1);
   --am-drift: 46s;
@@ -231,10 +232,45 @@ body {
   margin: 0;
 }
 
-/* Синий прямоугольник под пальцем — системная подсветка попадания. На тач-экране она
-   дублирует нажатие и режет глаз: фокус у кнопок и так виден по-своему. */
+/* Кнопки и ссылки показывают отклик касания в цветах темы. */
 html {
   -webkit-tap-highlight-color: transparent;
+}
+
+@media (any-pointer: coarse) {
+  button:active:not(:disabled, [aria-disabled='true']):not(
+      :has(
+        > :is(
+          .am-tile__art,
+          .am-face__frame,
+          .am-row__art,
+          .am-hist__art,
+          .am-ps-work__art,
+          .am-mate__art,
+          .am-ps-va__art
+        )
+      )
+    ) {
+    box-shadow: inset 0 0 0 2px rgb(var(--am-accent-rgb) / 0.7);
+  }
+
+  button:active:not(:disabled, [aria-disabled='true'])
+    > :is(
+      .am-tile__art,
+      .am-face__frame,
+      .am-row__art,
+      .am-hist__art,
+      .am-ps-work__art,
+      .am-mate__art,
+      .am-ps-va__art
+    ) {
+    outline: 2px solid rgb(var(--am-accent-rgb) / 0.7);
+    outline-offset: -2px;
+  }
+
+  a[href]:active {
+    color: var(--am-accent);
+  }
 }
 
 /* Тач-устройство: кольцо фокуса — свойство пульта и клавиатуры. На телефоне оно
@@ -945,9 +981,9 @@ html.am-lite {
   /* Переходы короче. На телевизоре каждая анимация — это кадры, а кадр
      здесь дорог: полсекунды плавности оборачиваются тридцатью
      перерисовками. Восьми сотых хватает, чтобы движение читалось. */
-  --am-fast: 0.08s;
-  --am-mid: 0.14s;
-  --am-slow: 0.22s;
+  --am-fast: 0.12s;
+  --am-mid: 0.26s;
+  --am-slow: 0.5s;
 
   /* Тени выключены. `--am-sh-2` это размытие на сорок пикселей, и оно
      висит на каждом постере, а постеров на главной десятки:Skia считает
@@ -1320,15 +1356,6 @@ html.am-lite .am-side {
 .am-lite .am-about--zoom {
   font-size: 16px !important;
   line-height: 1.55 !important;
-}
-
-/* Описание раскрывается всей плиткой: цель — панель, и кромка фокуса обходит её контур, а не
-   абзац. Заливку площади снимаем — акцент залил бы весь абзац; своя тень панели при этом
-   остаётся, иначе плитка на фокусе проседала бы. */
-.am-lite .am-about__hit:focus-visible {
-  box-shadow:
-    var(--am-sh-1),
-    inset 0 1px 0 var(--am-edge);
 }
 
 /* Просвет внутри панели франшизы на телевизоре: заголовок и полка встают плотнее. */

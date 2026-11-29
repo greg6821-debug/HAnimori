@@ -13,7 +13,7 @@
 ### Смотрите аниме и ведите списки AniList на русском — на ПК и ТВ. 
 ### Доступен просмотр 18+ контента только на ПК версии. Форк AniMori, обновления не планируются.
 
-Неофициальный клиент AniList для Windows, Android TV и телефона. Перевод контента — Shikimori.
+Неофициальный клиент AniList для Windows, Android TV и телефона.
 
 [![Версия](https://img.shields.io/badge/версия-3.1.0-02A9FF?style=flat-square&labelColor=0B1622)](https://github.com/greg6821-debug/HAnimori/releases)
 [![Лицензия](https://img.shields.io/badge/лицензия-MIT-02A9FF?style=flat-square&labelColor=0B1622)](LICENSE)
@@ -28,13 +28,13 @@
 
 | Приложение | Версия | Скачать |
 | :--- | :--- | :--- |
-| **Windows** 10/11 | 3.1.2 | [установщик, MSI, портативный архив](https://github.com/foulnike/Animori/releases/latest) |
-| **Android TV** 7.0+ | 3.1.2 | [APK arm64 и armv7](https://github.com/foulnike/Animori/releases/tag/android-tv-v3.1.2) |
-| **Телефон** (Android 7.0+) | 3.1.2 | [APK arm64 и armv7](https://github.com/foulnike/Animori/releases/tag/android-v3.1.2) |
+| **Windows** 10/11 | 3.3.1 | [MSI, NSIS и Portable (x64)](https://github.com/foulnike/Animori/releases/latest) |
+| **Android TV** 7.0+ | 3.3.1 | [APK arm64 и armv7](https://github.com/foulnike/Animori/releases/tag/android-tv-v3.3.1) |
+| **Телефон** (Android 7.0+) | 3.3.1 | [APK arm64 и armv7](https://github.com/foulnike/Animori/releases/tag/android-v3.3.1) |
 
 ## Связь с разработчиком
 
-Вопросы, предложения, баг-репорты — в группе Telegram: https://t.me/foulnike_backrooms
+Вопросы по работе AniMori и предложения по улучшению можно обсудить в [Discussions](https://github.com/foulnike/Animori/discussions). Об ошибках сообщайте в [Issues](https://github.com/foulnike/Animori/issues), а для личных обращений пишите на [foulnike@protonmail.com](mailto:foulnike@protonmail.com).
 
 ---
 
@@ -45,8 +45,6 @@
 > видеоматериал, лицензий на него не получает и прав на распространение не
 > имеет; источники не проверяются, законность и доступность контента не
 > гарантируются. За выбор источника и за просмотр отвечает пользователь.
-> Подробнее — [Условия использования](docs/TERMS.md), раздел «Сторонний
-> контент и видеоисточники».
 
 ## Настольное приложение
 
@@ -55,8 +53,8 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="apps/windows/assets/screenshots/lists.jpg" alt="Моё: списки по статусам"><br><sub><b>Список.</b> Живёт на устройстве, открывается без сети.</sub></td>
-    <td width="50%"><img src="apps/windows/assets/screenshots/media.jpg" alt="Карточка тайтла"><br><sub><b>Тайтл.</b> Русское описание, кадры, трейлер, персонажи, опенинги.</sub></td>
+    <td width="50%"><img src="apps/windows/assets/screenshots/lists.jpg" alt="Моё: списки по статусам"><br><sub><b>Список.</b> Хранится на устройстве, открывается без сети.</sub></td>
+    <td width="50%"><img src="apps/windows/assets/screenshots/media.jpg" alt="Карточка аниме"><br><sub><b>Тайтл.</b> Описание, кадры, трейлер, персонажи, опенинги.</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="apps/windows/assets/screenshots/stats.png" alt="Статистика"><br><sub><b>Статистика.</b> Время просмотра, ваши оценки против оценок сообщества.</sub></td>
@@ -106,7 +104,7 @@ cd apps/android-tv && npm run tauri -- android dev
 cd apps/android   && npm run tauri -- android dev   # туннель adb: см. apps/android
 ```
 
-Выпуск делается тегом: `windows-v3.1.2`, `android-tv-v3.1.2` или `android-v3.1.2`.
+Для выпуска 3.3.1 используются теги `windows-v3.3.1`, `android-tv-v3.3.1` и `android-v3.3.1`.
 
 ## Устройство репозитория
 
@@ -125,6 +123,9 @@ cd apps/android   && npm run tauri -- android dev   # туннель adb: см. 
 описания приходят из [Shikimori](https://shikimori.one);
 датасет собирается в [animori-data](https://github.com/greg6821-debug/HAnimori-data). Проект
 неофициальный и с командой AniList не связан.
+
+> [!WARNING]
+> В разработке приложения использовались нейросети.
 
 ## Правовые документы
 

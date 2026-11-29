@@ -1,9 +1,17 @@
 // Данные карточки аниме: подробности, русская карточка, оценки, франшиза и правки записи. Правда о списке — в памяти коллекции; карточки кешируются, чтобы возврат назад не спрашивал заново.
-import { computed, nextTick, onScopeDispose, ref, type ComputedRef, type Ref } from 'vue'
+import {
+  computed,
+  nextTick,
+  onScopeDispose,
+  ref,
+  useTemplateRef,
+  type ComputedRef,
+  type Ref,
+  type ShallowRef,
+} from 'vue'
 
 import { fetchMediaCard, type MediaCard } from '@/api/anilist-media'
 import { setupVideoSources } from '@/api/video-sources'
-import { Bridge } from '@/bridge'
 import { hiddenCount, keepAllowed } from '@/core/adult'
 import { editEntry, getEntry, type EntryLook } from '@/core/collection'
 import { fetchFranchise, type FranchiseWork } from '@/core/franchise'
@@ -30,7 +38,7 @@ import { Logger } from '@/utils/logger'
 
 import { watchCovers } from '../covers'
 import { formatWord, statusWord } from '../labels'
-import { mediaLinks, type MediaLink } from '../media-links'
+import { mediaLinks, type MediaLink } from '@/core/media-links'
 import { navigate } from '../router'
 
 /** Пауза перед заказом меток: без придержки каждая плитка будила бы очередь отдельно. */
@@ -81,7 +89,7 @@ export interface MediaCardView {
   card: Ref<MediaCard | null>
   busy: Ref<boolean>
   trouble: Ref<string>
-  franList: Ref<HTMLElement | null>
+  franList: Readonly<ShallowRef<HTMLElement | null>>
   status: ComputedRef<string>
   score10: ComputedRef<number>
   progress: ComputedRef<number>
@@ -116,7 +124,6 @@ export interface MediaCardView {
   onPartSeen: (work: FranchiseWork) => void
   openFranchiseWork: (work: FranchiseWork) => void
   openStudio: (studioId: number) => void
-  onOpen: (url: string) => void
   onPickStatus: (value: string) => void
   onPickScore: (value: number) => void
   onPickProgress: (value: number) => void
@@ -176,7 +183,7 @@ export function useMediaCard(mediaId: Ref<number>): MediaCardView {
   const nameStamp = ref(0)
 
   /** Полка франшизы: к нынешнему аниме она прокручивается сама. */
-  const franList = ref<HTMLElement | null>(null)
+  const franList = useTemplateRef<HTMLElement>('franList')
 
   /** Счётчик правок этого показа: заставляет пересчитать взятое из памяти. */
   const editStamp = ref(0)
@@ -422,6 +429,7 @@ export function useMediaCard(mediaId: Ref<number>): MediaCardView {
     return keepAllowed(
       works.filter((w) => w.type !== 'MANGA'),
       (w) => w.isAdult,
+      (w) => (w.regulated ? [{ name: 'regulated', rank: 100 }] : null),
     )
   })
 
@@ -433,6 +441,7 @@ export function useMediaCard(mediaId: Ref<number>): MediaCardView {
     return hiddenCount(
       works.filter((w) => w.type !== 'MANGA'),
       (w) => w.isAdult,
+      (w) => (w.regulated ? [{ name: 'regulated', rank: 100 }] : null),
     )
   })
 
@@ -703,13 +712,6 @@ export function useMediaCard(mediaId: Ref<number>): MediaCardView {
     }
   }
 
-  // Уводит наружу через оболочку: в WebView2 переход в новом окне молча отбрасывается, а переход в том же окне унёс бы само приложение.
-  function onOpen(url: string): void {
-    void Bridge.shell.openExternal(url).catch((e) => {
-      Logger('WARN', `Карточка: внешняя ссылка не открылась (${url})`, e)
-    })
-  }
-
   /** Работы студии — внутренним переходом, а не внешней ссылкой. */
   function openStudio(studioId: number): void {
     navigate('studio', { id: String(studioId) })
@@ -837,7 +839,6 @@ export function useMediaCard(mediaId: Ref<number>): MediaCardView {
     onPartSeen,
     openFranchiseWork,
     openStudio,
-    onOpen,
     onPickStatus,
     onPickScore,
     onPickProgress,

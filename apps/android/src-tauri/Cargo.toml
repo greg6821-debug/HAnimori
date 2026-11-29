@@ -1,6 +1,6 @@
 [package]
 name = "animori"
-version = "3.1.2"
+version = "3.3.1"
 description = "AniMori — Toolkit for AniList, shell for Android"
 authors = ["foulnike"]
 license = "MIT"
@@ -28,6 +28,7 @@ tauri-plugin-log = "2"
 # Kodik без него не работает: страница серии отдаёт заглушку без подписей.
 tauri-plugin-http = { version = "2", default-features = false, features = [
   "rustls-tls",
+  "system-proxy",
   "http2",
   "charset",
   "socks",

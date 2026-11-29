@@ -4,7 +4,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { emptyPick, pickIsSet, pickKey, type CatalogPick } from '@/api/anilist-catalog'
-import type { MediaBrief } from '@/api/anilist-media'
+import { type MediaBrief, type MediaCard } from '@/api/anilist-media'
+import { peekBanner, warmBanner } from '@/core/banner-cache'
 import { setupVideoSources } from '@/api/video-sources'
 import { genreAllowed, keepAllowed } from '@/core/adult'
 import { initCollection } from '@/core/collection'
@@ -13,12 +14,13 @@ import {
   notOutYet,
   partsCeiling,
   peekLook,
+  peekRegulated,
   rememberBrief,
   SOON_STATUS,
   warmLooks,
   type MediaLook,
 } from '@/core/media-looks'
-import { peekRussianName, prefetchRussianNames } from '@/core/media-title'
+import { peekRussianName, prefetchRussianNames, type RussianTitle } from '@/core/media-title'
 import {
   onPlayableChange,
   peekPlayable,
@@ -27,7 +29,15 @@ import {
   type PlayAsk,
   type PlayState,
 } from '@/core/playable'
-import { feedMore, hideRec, newFeed, shelfFill, type ShelfName } from '@/core/recs'
+import {
+  distributeShelves,
+  feedMore,
+  hideRec,
+  newFeed,
+  shelfFill,
+  type ShelfName,
+} from '@/core/recs'
+import { descriptionPreviewText } from '@/core/rich-text'
 import type { SnapshotEntry } from '@/core/snapshot'
 import { Logger } from '@/utils/logger'
 
@@ -44,10 +54,11 @@ import { tagWord } from '../tag-words'
 import { toPlayAsk, toTileRow, type TileRow } from '../tile-row'
 import { OWN_STATUSES, useHomeCalendar, type CalendarScope } from './home-calendar'
 import { dropFeed, feedKeep, homePick } from './home-keep'
-import { sprayGrains, type Grain, type KeepOut } from './home-spray'
+import { sprayGrains, type Grain } from './home-spray'
 
 /** Сколько постеров класть на свою полку. */
 const SHELF_SIZE = 14
+const SHELF_FETCH = SHELF_SIZE * 3
 
 /** Фраза плашки на этот запуск: реестр живёт в app/splash.ts, инициализируется он оттуда же при старте. */
 const splash = splashLine()
@@ -56,19 +67,48 @@ const splash = splashLine()
 const ROSE_ASPECT = SAKURA_ROSETTE_ASPECT
 
 const heyPlate = ref<HTMLElement | null>(null)
-const heyText = ref<HTMLElement | null>(null)
-const heyRose = ref<HTMLElement | null>(null)
 const grains = ref<Grain[]>([])
+interface LightLine {
+  left: number
+  opacity: number
+  rotate: number
+  width: number
+  duration: number
+  flash: boolean
+}
+const lightLines = ref<LightLine[]>([])
+const lightTimers: ReturnType<typeof setTimeout>[] = []
+const LINE_POINTS = [-8, 14, 35, 57, 78, 103]
+function slowDuration(min = 5, max = 12) {
+  const v = Math.random()
+  return min + (max - min) * (1 - v * v)
+}
+function moveLightLine(i: number): void {
+  const l = lightLines.value[i]
+  if (!l) return
+  l.left = LINE_POINTS[Math.floor(Math.random() * LINE_POINTS.length)] ?? 35
+  l.opacity = 0.2 + Math.random() * 0.58
+  l.rotate = -42 + Math.random() * 84
+  l.duration = slowDuration(5, 12)
+  l.flash = Math.random() > 0.72
+  lightTimers[i] = setTimeout(() => moveLightLine(i), (l.duration + 4 + Math.random() * 6) * 1000)
+}
+function startLightLines(): void {
+  lightLines.value = Array.from({ length: 5 }, (_, i) => ({
+    left: LINE_POINTS[i + 1] ?? 35,
+    opacity: 0.3,
+    width: [46, 22, 58, 28, 40][i] ?? 34,
+    rotate: -42 + Math.random() * 84,
+    duration: slowDuration(),
+    flash: false,
+  }))
+  lightLines.value.forEach((_, i) => moveLightLine(i))
+}
 
 // Россыпь пересчитывается по размеру плашки; прежний размер запоминается, иначе расчёт шёл бы на каждый кадр.
 let heyWide = 0
 let heyHigh = 0
 let sprayEye: ResizeObserver | null = null
-
-function shutOf(node: HTMLElement, box: DOMRect): KeepOut {
-  const own = node.getBoundingClientRect()
-  return { x: own.left - box.left, y: own.top - box.top, w: own.width, h: own.height }
-}
 
 function layoutSpray(): void {
   const plate = heyPlate.value
@@ -81,19 +121,14 @@ function layoutSpray(): void {
   heyWide = wide
   heyHigh = high
 
-  const box = plate.getBoundingClientRect()
-  const shut: KeepOut[] = []
-  if (heyText.value !== null) shut.push(shutOf(heyText.value, box))
-  if (heyRose.value !== null) shut.push(shutOf(heyRose.value, box))
-
-  grains.value = sprayGrains(wide, high, shut)
+  grains.value = sprayGrains(wide, high, [])
 }
 
 /** Области показа календаря: подписи, подсказки и порядок. Второй пункт назван «Популярное» нарочно:
  * глобального показа у AniList нет вовсе, и подпись, обещающая это, врала бы при каждом открытии. */
 const CALENDAR_SCOPES: ReadonlyArray<{ key: CalendarScope; title: string; hint: string }> = [
-  { key: 'mine', title: 'Моё', hint: 'Всё из списка, кроме брошенного' },
-  { key: 'popular', title: 'Популярное', hint: 'Выходы верхушки идущих за эту неделю' },
+  { key: 'mine', title: 'Мой список', hint: 'Все записи, кроме брошенных' },
+  { key: 'popular', title: 'Популярное', hint: 'Популярные аниме недели' },
 ]
 
 /** Скольким плиткам добирать русские названия и по скольку за заход. */
@@ -126,6 +161,8 @@ interface Row {
   cover: string | null
   color: string | null
   adult: boolean
+  /** Регулируемое: не проверяется, нужна карточка. Всегда false для списка. */
+  regulated: boolean
 }
 
 /** Полка витрины в показе: заголовок и готовые плитки. */
@@ -173,6 +210,15 @@ const {
   load: loadCalendar,
 } = useHomeCalendar()
 
+const calendarIndex = computed(() =>
+  calendarDays.value.findIndex((day) => day.key === calendarDay.value?.key),
+)
+
+function stepCalendar(direction: -1 | 1): void {
+  const target = calendarDays.value[calendarIndex.value + direction]
+  if (target) pickDay(target.key)
+}
+
 /** Выходы показанного дня. Отдельным computed, а не выражением в разметке: решать,
  * рисовать ли полку, должен скрипт. Потолка у списка нет: полка едет вбок и в высоту не растёт. */
 const dayRows = computed(() => calendarDay.value?.rows ?? [])
@@ -185,6 +231,97 @@ let calendarIds: number[] = []
 
 /** Приехавшие полки витрины и их порядок: плитки собираются на показ. */
 const staged = new Map<string, MediaBrief[]>()
+const heroCards = ref<Record<number, MediaCard>>({})
+const heroTitles = ref<Record<number, RussianTitle>>({})
+const heroReady = ref<Record<number, boolean>>({})
+const heroItems = computed(
+  () => (
+    void recs.value,
+    (() => {
+      const topShelf = recs.value.find((shelf) => shelf.key === 'top')
+      const briefs = new Map((staged.get('top') ?? []).map((item) => [item.mediaId, item]))
+      return keepAllowed(
+        topShelf?.rows.map((row) => briefs.get(row.mediaId)).filter((item) => item !== undefined) ??
+          [],
+        (item) => item.isAdult,
+        (item) => item.tags,
+      ).slice(0, 8)
+    })()
+  ),
+)
+const heroSlides = computed(() => heroItems.value.filter((item) => heroReady.value[item.mediaId]))
+const heroBrief = computed(
+  () => heroSlides.value.find((item) => item.mediaId === heroId.value) ?? null,
+)
+const heroCard = computed(() => (heroBrief.value ? heroCards.value[heroBrief.value.mediaId] : null))
+const heroTitle = computed(() =>
+  heroBrief.value ? heroTitles.value[heroBrief.value.mediaId] : null,
+)
+let heroTimer: ReturnType<typeof setTimeout> | null = null
+const heroImages = ref<Record<number, string>>({})
+const heroId = ref<number | null>(null)
+const heroCurrentReady = computed(() => heroBrief.value !== null)
+const heroDescription = computed(() =>
+  descriptionPreviewText(heroTitle.value?.description ?? heroCard.value?.description),
+)
+const heroElement = ref<HTMLElement | null>(null)
+let heroSeeded = false
+watch(
+  heroElement,
+  (element) => {
+    if (!element || heroSeeded) return
+    heroSeeded = true
+    element.focus({ preventScroll: true })
+  },
+  { flush: 'post' },
+)
+
+function changeHero(direction: -1 | 1): void {
+  const slides = heroSlides.value
+  const current = slides.findIndex((item) => item.mediaId === heroId.value)
+  if (slides.length < 2 || current < 0) return
+  const target = slides[(current + direction + slides.length) % slides.length]
+  if (target) heroId.value = target.mediaId
+}
+
+watch(
+  () => heroItems.value.map((item) => item.mediaId).join(','),
+  () => {
+    if (!heroItems.value.some((item) => item.mediaId === heroId.value)) heroId.value = null
+    for (const item of heroItems.value) {
+      const apply = (banner: NonNullable<ReturnType<typeof peekBanner>>) => {
+        heroCards.value[item.mediaId] = banner.card
+        if (banner.title) heroTitles.value[item.mediaId] = banner.title
+        heroImages.value[item.mediaId] = banner.image
+        heroReady.value[item.mediaId] = true
+        if (
+          heroId.value === null &&
+          heroItems.value.some((candidate) => candidate.mediaId === item.mediaId)
+        )
+          heroId.value = item.mediaId
+      }
+      const cached = peekBanner(item.mediaId)
+      if (cached) apply(cached)
+      else
+        void warmBanner(item.mediaId)
+          .then(apply)
+          .catch(() => {
+            Logger('WARN', `Banner ${item.mediaId}: warm-up incomplete`)
+          })
+    }
+  },
+  { immediate: true },
+)
+
+// Каждый показанный слайд держится 15 секунд, затем переключаемся на готовый.
+watch([heroId, () => heroSlides.value.length], () => {
+  if (heroTimer !== null) clearTimeout(heroTimer)
+  heroTimer = null
+  if (heroId.value !== null && heroSlides.value.length > 1) {
+    heroTimer = setTimeout(() => changeHero(1), 15000)
+  }
+})
+
 let activeDefs: ShelfDef[] = []
 
 /** Номера идущих доборов: смена отбора гасит старую работу. */
@@ -333,6 +470,7 @@ function toRow(entry: SnapshotEntry): Row {
     cover: look?.cover ?? null,
     color: look?.color ?? null,
     adult: entry.isAdult,
+    regulated: peekRegulated(entry.mediaId),
   }
 }
 
@@ -343,7 +481,14 @@ function redrawOwn(): void {
 /** Пересобирает плитки ленты подбора из набранного. Взрослое отсеивается при отрисовке:
  * набранное лента держит дольше, чем живёт настройка показа. */
 function drawFeed(): void {
-  feedRows.value = keepAllowed(feedKeep.items, (item) => item.isAdult).map(toTileRow)
+  const reserved = new Set(recs.value.flatMap((shelf) => shelf.rows.map((row) => row.mediaId)))
+  feedRows.value = keepAllowed(
+    feedKeep.items,
+    (item) => item.isAdult,
+    (item) => item.tags,
+  )
+    .filter((item) => !reserved.has(item.mediaId))
+    .map(toTileRow)
 }
 
 /** Добирает обложки своей полки: снимок картинок не хранит. */
@@ -450,22 +595,40 @@ function shelfDefs(): ShelfDef[] {
  * ровно на одной полке — у каталога они пересекаются почти наполовину. Взрослое отсеивается здесь, не при загрузке полки. */
 function publish(): void {
   const out: Shelf[] = []
-  const seen = new Set<number>()
+  const distributed = distributeShelves(
+    activeDefs.map((def) => def.key as ShelfName),
+    new Map(
+      [...staged].map(([key, items]) => [
+        key as ShelfName,
+        keepAllowed(
+          items,
+          (brief) => brief.isAdult,
+          (brief) => brief.tags,
+        ),
+      ]),
+    ),
+    SHELF_SIZE,
+  )
 
   for (const def of activeDefs) {
-    const items = staged.get(def.key)
-    if (items === undefined || items.length === 0) continue
-
-    const fresh = keepAllowed(items, (brief) => brief.isAdult).filter(
-      (brief) => !seen.has(brief.mediaId),
-    )
+    const fresh = distributed.get(def.key as ShelfName) ?? []
     if (fresh.length < SHELF_MIN) continue
-
-    for (const brief of fresh) seen.add(brief.mediaId)
     out.push({ key: def.key, title: def.title, rows: fresh.map(toTileRow) })
   }
 
   recs.value = out
+  drawFeed()
+}
+
+async function waitForRecs(): Promise<void> {
+  if (picked.value || !recsPending.value) return
+  await new Promise<void>((resolve) => {
+    const stop = watch(recsPending, (pending) => {
+      if (pending) return
+      stop()
+      resolve()
+    })
+  })
 }
 
 // Очередь доступности отвечает вразброд и по одному аниме, причём один ответ часто касается разом и своей полки, и витрины, и ленты: рисуем всё три.
@@ -643,7 +806,7 @@ function loadRecs(): void {
   recsPending.value = activeDefs.length > 0
 
   const tasks = activeDefs.map((def) =>
-    shelfFill(def.key, SHELF_SIZE)
+    shelfFill(def.key as ShelfName, SHELF_FETCH)
       .then((items) => {
         if (mine !== recsRun || items.length === 0) return
         staged.set(def.key, items)
@@ -673,7 +836,10 @@ async function growFeed(mine: number): Promise<void> {
   const want = wholeRows(FEED_WANT, gridCols(document.querySelector('.am-grid')))
 
   try {
-    const got = await feedMore(run, want)
+    await waitForRecs()
+    if (mine !== feedRun) return
+    const reserved = new Set(recs.value.flatMap((shelf) => shelf.rows.map((row) => row.mediaId)))
+    const got = await feedMore(run, want, reserved)
     if (mine !== feedRun) return
 
     // Обложки приехали вместе с ответом: кладём их в общую память даром, иначе списки и карточки полезут за тем же второй раз.
@@ -789,6 +955,7 @@ function toSettings(): void {
 }
 
 onMounted(() => {
+  startLightLines()
   // Россыпь считается по фактическому размеру плашки, а он известен только после первой отрисовки.
   void nextTick(() => {
     layoutSpray()
@@ -814,6 +981,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  lightTimers.forEach((timer) => clearTimeout(timer))
+  lightTimers.length = 0
+  if (heroTimer !== null) clearTimeout(heroTimer)
+  heroTimer = null
   lookRun++
   titleRun++
   playRun++
@@ -845,16 +1016,23 @@ watch(
 
 <template>
   <section class="am-page">
-    <p v-if="trouble" class="am-error">{{ trouble }}</p>
-
     <!-- Плашка приветствия с россыпью сакур: перенесена из ПК-версии. Календаря активности здесь нет —
      он занимал правую половину плашки и на приставке съел бы полосу целиком, а фраза с кнопками
      превратилась бы в лишние остановки для пульта: «Моё» и «Поиск» уже есть в рельсе. -->
     <div ref="heyPlate" class="am-hey">
-      <span class="am-hey__glow" aria-hidden="true" />
-      <span class="am-hey__beam" aria-hidden="true" />
-      <span ref="heyRose" class="am-hey__rose" aria-hidden="true">
-        <svg :viewBox="SAKURA_ROSETTE_BOX"><path :d="SAKURA_ROSETTE" /></svg>
+      <span class="am-hey__lines" aria-hidden="true">
+        <span
+          v-for="(line, index) in lightLines"
+          :key="index"
+          class="am-hey__line"
+          :style="{
+            left: `${line.left}%`,
+            width: `${line.width}px`,
+            opacity: line.opacity,
+            transform: `rotate(${line.rotate}deg)`,
+            transitionDuration: `${line.duration}s`,
+          }"
+        />
       </span>
 
       <!-- Россыпь: число цветков выходит из свободного места, поэтому их расставляет расчёт
@@ -893,13 +1071,108 @@ watch(
       </div>
     </div>
 
+    <section v-if="!picked" data-am-hero="true" class="am-home-hero">
+      <button
+        ref="heroElement"
+        data-am-first
+        class="am-home-hero__open"
+        type="button"
+        :tabindex="heroCurrentReady ? 0 : -1"
+        :aria-disabled="!heroCurrentReady"
+        :aria-labelledby="heroCurrentReady ? 'am-home-hero-title' : undefined"
+        :aria-label="heroCurrentReady ? undefined : 'Баннер'"
+        @click="heroBrief && open(heroBrief.mediaId)"
+      />
+      <div
+        v-if="!heroCurrentReady"
+        class="am-home-hero__loading"
+        role="status"
+        aria-label="Загрузка баннера"
+      >
+        <span class="am-home-hero__spinner" />
+      </div>
+      <template v-if="heroBrief">
+        <Transition name="am-home-hero-crossfade" mode="out-in" :duration="650">
+          <div
+            v-if="heroBrief"
+            :key="heroBrief.mediaId"
+            class="am-home-hero__art"
+            :style="{ backgroundImage: `url(${heroImages[heroBrief.mediaId] ?? ''})` }"
+          />
+        </Transition>
+        <div class="am-home-hero__veil" />
+        <div class="am-home-hero__body">
+          <h1
+            id="am-home-hero-title"
+            :class="{
+              'am-home-hero__title--long':
+                (heroTitle?.russian ?? heroBrief.romaji ?? '').length > 42,
+              'am-home-hero__title--xlong':
+                (heroTitle?.russian ?? heroBrief.romaji ?? '').length > 68,
+            }"
+          >
+            {{ heroTitle?.russian ?? peekRussianName(heroBrief.mediaId) ?? heroBrief.romaji }}
+          </h1>
+          <div class="am-home-hero__facts">
+            <b v-if="heroBrief.averageScore">★ {{ (heroBrief.averageScore / 10).toFixed(1) }}</b
+            ><span v-if="heroBrief.seasonYear">{{ heroBrief.seasonYear }}</span
+            ><span v-if="heroBrief.format">{{ formatWord(heroBrief.format) }}</span
+            ><span v-if="heroBrief.episodes">{{ heroBrief.episodes }} серий</span>
+          </div>
+          <p v-if="heroCard?.genres.length" class="am-home-hero__genres">
+            {{ heroCard.genres.map((genre) => genreWord(genre) ?? genre).join(' · ') }}
+          </p>
+          <p
+            v-if="heroDescription"
+            class="am-home-hero__description"
+            :class="{ 'am-home-hero__description--long': heroDescription.length > 220 }"
+          >
+            {{ heroDescription }}
+          </p>
+        </div>
+        <div
+          v-if="heroSlides.length > 1"
+          class="am-home-hero__navigation"
+          role="group"
+          aria-label="Слайды баннера"
+        >
+          <button
+            data-am-beside
+            class="am-home-hero__arrow"
+            type="button"
+            aria-label="Предыдущий слайд"
+            @click="changeHero(-1)"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6" /></svg>
+          </button>
+          <div class="am-home-hero__dots" aria-hidden="true">
+            <span
+              v-for="item in heroSlides"
+              :key="item.mediaId"
+              :class="{ 'am-home-hero__dot--on': item.mediaId === heroId }"
+            />
+          </div>
+          <button
+            data-am-beside
+            class="am-home-hero__arrow"
+            type="button"
+            aria-label="Следующий слайд"
+            @click="changeHero(1)"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 6 6 6-6 6" /></svg>
+          </button>
+        </div>
+      </template>
+    </section>
+    <p v-if="trouble" class="am-error">{{ trouble }}</p>
+
     <!-- Календарь выхода стоит под шапкой и выше отбора: он отвечает на вопрос, ради которого
      приложение открывают завтра. Полоса дней рисуется сразу — дни это календарь, а не данные. -->
     <section v-if="calendarDays.length > 0" class="am-cal">
       <div class="am-cal__bar">
-        <h2 class="am-h2">Выход серий</h2>
+        <h2 class="am-h2">Календарь выходов</h2>
 
-        <div class="am-seg" role="group" aria-label="Чья неделя">
+        <div class="am-seg" role="group" aria-label="Показывать в календаре">
           <button
             v-for="item in CALENDAR_SCOPES"
             :key="item.key"
@@ -915,7 +1188,53 @@ watch(
         </div>
 
         <span class="am-bar__gap" />
-        <span class="am-cal__span">{{ calendarSpan }}</span>
+        <div class="am-cal__nav" role="group" aria-label="Листание календаря">
+          <button
+            class="am-btn am-cal__arrow"
+            type="button"
+            aria-label="Предыдущий день"
+            v-tip="'Предыдущий день'"
+            :aria-disabled="calendarIndex <= 0"
+            @click="stepCalendar(-1)"
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m10 4-4 4 4 4" />
+            </svg>
+          </button>
+          <span class="am-cal__span">{{ calendarSpan }}</span>
+          <button
+            class="am-btn am-cal__arrow"
+            type="button"
+            aria-label="Следующий день"
+            v-tip="'Следующий день'"
+            :aria-disabled="calendarIndex >= calendarDays.length - 1"
+            @click="stepCalendar(1)"
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="m6 4 4 4-4 4" />
+            </svg>
+          </button>
+        </div>
       </div>
 
       <div class="am-cal__strip" role="group" aria-label="Дни недели">
@@ -930,7 +1249,7 @@ watch(
             'am-cal__day--past': day.past,
           }"
           type="button"
-          :data-am-first="day.today ? '' : undefined"
+          :data-am-first="!heroBrief && day.today ? '' : undefined"
           :aria-label="day.title"
           :aria-pressed="day.key === calendarDay?.key"
           @click="pickDay(day.key)"
@@ -946,10 +1265,12 @@ watch(
       </div>
 
       <p v-if="calendarBusy && (calendarDay?.rows.length ?? 0) === 0" class="am-cal__note">
-        Спрашиваю расписание…
+        Загрузка расписания…
       </p>
 
-      <p v-else-if="calendarFailed" class="am-cal__note">Расписание не пришло — проверьте связь.</p>
+      <p v-else-if="calendarFailed" class="am-cal__note">
+        Не удалось загрузить расписание. Проверьте подключение.
+      </p>
 
       <!-- День — полка постеров в один ряд с боковой прокруткой, а не список строк. Час и номер серии ушли
      в подпись под названием. Метку доступности календарь добывает сам, всем днём разом.
@@ -970,7 +1291,7 @@ watch(
       <!-- Пустой день — тоже пустое состояние, и знак у него тот же, что у крупных: лист календаря. -->
       <p v-else class="am-cal__note am-cal__note--none">
         <span class="am-cal__mark"><EmptyMark name="calendar" /></span>
-        <span>В этот день выходов нет.</span>
+        <span>В этот день ничего не выходит</span>
       </p>
     </section>
 
@@ -978,9 +1299,27 @@ watch(
      data-am-row: вход на ряд сверху или снизу встаёт на «Фильтры» — она самая левая, и по геометрии
      фокус вставал бы на чип, минуя кнопку, с которой начинают набор условий (dpad.ts). -->
     <div class="am-sift" data-am-row>
-      <button class="am-btn am-sift__open" type="button" @click="sheetOpen = true">
-        Фильтры
-        <span v-if="pickCount > 0" class="am-sift__num">{{ pickCount }}</span>
+      <button
+        v-tip="'Фильтры'"
+        class="am-btn am-sift__open"
+        type="button"
+        :aria-label="pickCount ? 'Фильтры, активно ' + pickCount : 'Фильтры'"
+        @click="sheetOpen = true"
+      >
+        <svg
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M4 6h16M7 12h10m-7 6h4" />
+        </svg>
+        <span v-if="pickCount > 0" class="am-sift__num" aria-hidden="true">{{ pickCount }}</span>
       </button>
 
       <div class="am-choose">
@@ -1051,6 +1390,8 @@ watch(
             :soon="row.soon"
             :play="row.play"
             :adult="row.adult"
+            :regulated="row.regulated"
+            :focus-id="row.mediaId"
             @open="open(row.mediaId)"
           />
         </ul>
@@ -1079,6 +1420,8 @@ watch(
             :soon="row.soon"
             :play="row.play"
             :adult="row.adult"
+            :regulated="row.regulated"
+            :focus-id="row.mediaId"
             hidable
             @open="open(row.mediaId)"
             @hide="hideOne(row.mediaId)"
@@ -1110,6 +1453,8 @@ watch(
             :soon="row.soon"
             :play="row.play"
             :adult="row.adult"
+            :regulated="row.regulated"
+            :focus-id="row.mediaId"
             hidable
             @open="open(row.mediaId)"
             @hide="hideOne(row.mediaId)"
@@ -1125,17 +1470,16 @@ watch(
 
         <div v-else class="am-empty">
           <span class="am-empty__mark"><EmptyMark name="sieve" /></span>
-          <span>По такому отбору ничего не нашлось.</span>
-          <span>Снимите пару условий — подбор станет шире.</span>
+          <span>Нет результатов</span>
 
           <div class="am-empty__acts">
-            <button class="am-btn" type="button" @click="resetPick">Сбросить отбор</button>
+            <button class="am-btn" type="button" @click="resetPick">Сбросить фильтры</button>
           </div>
         </div>
 
         <div v-if="!feedDone && feedRows.length > 0" class="am-more">
           <button class="am-btn am-btn--soft" type="button" :disabled="feedBusy" @click="onMore">
-            {{ feedBusy ? 'Грузим…' : 'Показать ещё' }}
+            {{ feedBusy ? 'Загрузка…' : 'Показать ещё' }}
           </button>
         </div>
       </section>
@@ -1166,6 +1510,30 @@ watch(
 </template>
 
 <style scoped>
+.am-hero__loading,
+.am-home-hero__loading {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  background: var(--am-panel);
+}
+.am-hero__spinner,
+.am-home-hero__spinner {
+  width: 32px;
+  height: 32px;
+  border: 3px solid rgb(var(--am-accent-rgb) / 0.22);
+  border-top-color: var(--am-accent);
+  border-radius: 50%;
+  animation: am-hero-spin 0.8s linear infinite;
+}
+@keyframes am-hero-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* ПЛАШКА ПРИВЕТСТВИЯ. Перенесена из ПК-версии вместе с россыпью сакур (screens/home-spray.ts).
    Отличия от оригинала ровно два, оба про телевизор: календаря активности нет (он в ПК занимал
    правую половину и здесь съел бы полосу целиком) и кнопок нет — «Моё» и «Поиск» уже стоят в
@@ -1184,6 +1552,197 @@ watch(
     var(--am-sh-2),
     inset 0 1px 0 var(--am-edge);
   backdrop-filter: blur(var(--am-blur)) saturate(1.4);
+}
+
+/* The focus target stays mounted; only its complete slide fades out and in. */
+.am-home-hero {
+  position: relative;
+  height: 330px;
+  flex: none;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--am-panel);
+  border: 1px solid var(--am-line);
+  border-radius: var(--am-r-l);
+}
+.am-home-hero__open {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.am-home-hero__open:not([aria-disabled='true']):hover,
+.am-home-hero__open:focus-visible {
+  outline: 2px solid var(--am-accent);
+  outline-offset: -3px;
+  box-shadow: none;
+}
+.am-home-hero__art,
+.am-home-hero__veil {
+  position: absolute;
+  inset: 0;
+}
+.am-home-hero__art {
+  z-index: 0;
+  background: center / cover no-repeat;
+  opacity: 0.82;
+}
+.am-home-hero__veil {
+  z-index: 1;
+  background:
+    linear-gradient(
+      90deg,
+      var(--am-panel),
+      color-mix(in srgb, var(--am-panel) 78%, transparent) 48%,
+      transparent
+    ),
+    linear-gradient(0deg, var(--am-panel), transparent 65%);
+}
+.am-home-hero__body {
+  position: relative;
+  z-index: 2;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  width: 68%;
+  height: 100%;
+  padding: 28px;
+  min-width: 0;
+  overflow: hidden;
+}
+.am-home-hero__body > * {
+  flex: none;
+  min-width: 0;
+}
+.am-home-hero h1 {
+  margin: 0;
+  font-size: 32px;
+  line-height: 1.2;
+  max-height: 2.4em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.am-home-hero h1.am-home-hero__title--long {
+  font-size: 27px;
+}
+.am-home-hero h1.am-home-hero__title--xlong {
+  font-size: 23px;
+}
+.am-home-hero__facts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 13px;
+  color: var(--am-dim);
+}
+.am-home-hero__facts b {
+  flex: none;
+  padding: 4px 8px;
+  color: #07111f;
+  background: #75b8ff;
+  border-radius: var(--am-r-s);
+  line-height: 20px;
+}
+.am-home-hero p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--am-dim);
+}
+.am-home-hero__genres {
+  font-size: 12px;
+  line-height: 18px;
+  max-height: 36px;
+  -webkit-line-clamp: 2;
+}
+.am-home-hero__description {
+  font-size: 14px;
+  line-height: 21px;
+  max-height: 63px;
+  -webkit-line-clamp: 3;
+}
+.am-home-hero__description--long {
+  font-size: 13px;
+  line-height: 20px;
+  max-height: 60px;
+}
+.am-home-hero__navigation {
+  position: absolute;
+  top: 20px;
+  right: 24px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.am-home-hero__arrow {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--am-line-soft);
+  border-radius: var(--am-r-cap);
+  background: var(--am-glass-deep);
+  color: var(--am-text);
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity var(--am-fast) var(--am-ease);
+}
+.am-home-hero__arrow svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.am-home-hero__arrow:focus-visible {
+  outline: 2px solid var(--am-accent);
+  outline-offset: 2px;
+  box-shadow: none;
+  opacity: 1;
+}
+.am-home-hero__dots {
+  display: flex;
+  gap: 6px;
+}
+.am-home-hero__dots span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--am-faint);
+}
+.am-home-hero__dots .am-home-hero__dot--on {
+  background: var(--am-accent);
+  transform: scale(1.45);
+}
+.am-home-hero-crossfade-enter-active,
+.am-home-hero-crossfade-leave-active {
+  transition: opacity 0.65s ease-in-out !important;
+}
+.am-home-hero-crossfade-enter-from,
+.am-home-hero-crossfade-leave-to {
+  opacity: 0 !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .am-home-hero-crossfade-enter-active,
+  .am-home-hero-crossfade-leave-active {
+    transition: none !important;
+  }
 }
 
 /* Слева приветствие столбцом: фраза занимает строку, кнопок под ней нет. */
@@ -1207,6 +1766,59 @@ watch(
   filter: blur(42px);
   pointer-events: none;
   animation: am-hey-float calc(var(--am-drift) * 1.4) var(--am-ease-soft) infinite alternate-reverse;
+}
+.am-hey__lines {
+  position: absolute;
+  inset: -20% -12%;
+  z-index: 0;
+  pointer-events: none;
+}
+.am-hey__line {
+  position: absolute;
+  top: -12%;
+  bottom: -12%;
+  width: 34px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    rgb(var(--am-accent-rgb) / 0.85) 38%,
+    rgb(var(--am-accent-2-rgb) / 0.48) 62%,
+    transparent
+  );
+  filter: blur(8px);
+  transition:
+    left 5s ease,
+    opacity 5s ease,
+    transform 5s ease;
+}
+.am-hey__line:nth-child(1) {
+  left: 5%;
+  width: 46px;
+  opacity: 0.32;
+}
+.am-hey__line:nth-child(2) {
+  left: 28%;
+  width: 22px;
+  opacity: 0.68;
+  transform: rotate(-20deg);
+}
+.am-hey__line:nth-child(3) {
+  left: 50%;
+  width: 58px;
+  opacity: 0.24;
+  transform: rotate(28deg);
+}
+.am-hey__line:nth-child(4) {
+  left: 72%;
+  width: 28px;
+  opacity: 0.55;
+  transform: rotate(-25deg);
+}
+.am-hey__line:nth-child(5) {
+  left: 92%;
+  width: 40px;
+  opacity: 0.38;
+  transform: rotate(18deg);
 }
 
 @keyframes am-hey-float {
@@ -1348,6 +1960,25 @@ watch(
   flex-wrap: wrap;
   gap: 10px;
   align-items: center;
+}
+
+.am-cal__nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.am-cal__arrow {
+  display: grid;
+  place-items: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+}
+
+.am-cal__arrow[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.45;
 }
 
 .am-cal__span {
@@ -1556,6 +2187,90 @@ watch(
   flex-direction: column;
   gap: 12px;
   animation: am-shelf-in var(--am-slow) var(--am-ease) both;
+}
+
+.am-hey__lines {
+  position: absolute;
+  inset: -20% -12%;
+  z-index: 0;
+  pointer-events: none;
+}
+.am-hey__line {
+  position: absolute;
+  top: -12%;
+  bottom: -12%;
+  width: 30px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    rgb(var(--am-accent-rgb) / 0.7) 40%,
+    rgb(var(--am-accent-2-rgb) / 0.4) 60%,
+    transparent
+  );
+  filter: blur(8px);
+  animation: am-hey-mobile-line 9s ease-in-out infinite alternate;
+}
+.am-hey__line:nth-child(1) {
+  left: 8%;
+  opacity: 0.3;
+  animation-duration: 13s;
+}
+.am-hey__line:nth-child(2) {
+  left: 28%;
+  width: 18px;
+  opacity: 0.65;
+  transform: rotate(-12deg);
+  animation-duration: 8s;
+}
+.am-hey__line:nth-child(3) {
+  left: 50%;
+  width: 44px;
+  opacity: 0.24;
+  transform: rotate(18deg);
+  animation-duration: 15s;
+}
+.am-hey__line:nth-child(4) {
+  left: 72%;
+  width: 22px;
+  opacity: 0.5;
+  transform: rotate(-16deg);
+  animation-duration: 10s;
+}
+.am-hey__line:nth-child(5) {
+  left: 91%;
+  opacity: 0.32;
+  animation-duration: 12s;
+}
+@keyframes am-hey-mobile-line {
+  from {
+    translate: -35% 0;
+    opacity: 0.18;
+  }
+  to {
+    translate: 35% 0;
+    opacity: 0.72;
+  }
+}
+.am-hey__line::before {
+  position: absolute;
+  inset: 0;
+  content: '';
+  background: inherit;
+  opacity: 0;
+  animation: am-hey-mobile-flash 9s ease-in-out infinite;
+}
+@keyframes am-hey-mobile-flash {
+  0%,
+  78%,
+  100% {
+    opacity: 0;
+  }
+  82% {
+    opacity: 0.8;
+  }
+  86% {
+    opacity: 0.12;
+  }
 }
 
 @keyframes am-shelf-in {

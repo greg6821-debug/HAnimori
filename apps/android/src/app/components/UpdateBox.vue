@@ -2,11 +2,18 @@
 // Окно обновления на приставке. Своего апдейтера у Tauri на Android нет: версию сверяем по
 // выпускам GitHub, установку отдаёт система. Состояния «проверено» нет: спрашивает при открытии.
 
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { pushBackStop } from '../back-stop'
 import { useScrollLock } from '../scroll-lock'
-import { checkUpdate, installUpdate, updateOffer } from '../update'
+import {
+  checkUpdate,
+  installUpdate,
+  updateDownload,
+  updateNoteLines,
+  updateOffer,
+  watchUpdateDownload,
+} from '../update'
 
 const props = defineProps<{
   /** Открыто ли окно. */
@@ -29,6 +36,18 @@ const said = ref('')
 
 /** Оболочка увела человека в настройки Android за правом установки: скачивания не было. */
 const away = ref(false)
+const downloading = computed(() => updateDownload.value === 'downloading')
+const installNotice = computed(() => {
+  if (away.value) return 'Разрешите установку приложений для AniMori и повторите попытку.'
+  if (updateDownload.value === 'failed')
+    return 'Не удалось подготовить обновление. Повторите попытку.'
+  return ''
+})
+let stopDownload: (() => void) | undefined
+
+onMounted(() => {
+  stopDownload = watchUpdateDownload()
+})
 
 function onClose(): void {
   emit('close')
@@ -43,10 +62,10 @@ async function onCheck(): Promise<void> {
 
   try {
     updateOffer.value = await checkUpdate()
-    if (updateOffer.value === null) said.value = 'Обновлений нет — это последняя версия.'
+    if (updateOffer.value === null) said.value = 'Установлена последняя версия.'
   } catch {
     updateOffer.value = null
-    said.value = 'Спросить не удалось: GitHub не ответил. Попробуйте позже.'
+    said.value = 'Не удалось проверить обновления. Повторите позже.'
   } finally {
     busy.value = false
   }
@@ -59,7 +78,7 @@ async function onCheck(): Promise<void> {
  * установки из неизвестных источников у приложения ещё нет. */
 function onInstall(): void {
   const offer = updateOffer.value
-  if (offer === null) return
+  if (offer === null || downloading.value) return
 
   away.value = !installUpdate(offer.url)
 }
@@ -93,6 +112,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  stopDownload?.()
   stopBack?.()
   stopBack = null
 })
@@ -115,23 +135,15 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <!-- tabindex у тела: с фокусом на кнопке обход пульта видит, что находится внутри окна. -->
-          <div class="am-modal__body" tabindex="0" data-am-seed>
-            <p v-if="busy">Спрашиваю GitHub…</p>
+          <div class="am-modal__body" tabindex="0">
+            <p v-if="busy">Проверяем обновления…</p>
 
             <template v-else-if="updateOffer">
-              <p class="am-up__lead">
-                Выпуск новее установленного. Файл скачивается в кэш приложения, установку
-                подтверждает система.
-              </p>
-
-              <!-- Переносы в описании выпуска сохранены: его пишут списком, и склеенный в строку список не читается. -->
-              <p v-if="updateOffer.notes" class="am-up__notes">{{ updateOffer.notes }}</p>
-
-              <div v-if="away" class="am-up__warn">
-                Скачивания не было: у приложения нет права устанавливать пакеты. Откройте настройки
-                Android, разрешите установку из неизвестных источников для AniMori и вернитесь —
-                нажмите «Установить» снова.
+              <div v-if="updateOffer.notes" class="am-up__notes">
+                <template v-for="(line, index) in updateNoteLines" :key="index">
+                  <strong v-if="line.heading">{{ line.text }}</strong>
+                  <span v-else>{{ line.text || '\u00a0' }}</span>
+                </template>
               </div>
             </template>
 
@@ -139,29 +151,40 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="am-modal__foot">
-            <button
-              v-if="updateOffer"
-              ref="go"
-              class="am-btn am-up__go"
-              type="button"
-              @click="onInstall"
-            >
-              Установить
-            </button>
-
-            <button
-              v-else
-              ref="go"
-              class="am-btn am-btn--soft am-up__go"
-              type="button"
-              @click="onClose"
-            >
-              Понятно
-            </button>
-
-            <button v-if="updateOffer" class="am-btn am-btn--soft" type="button" @click="onClose">
-              Позже
-            </button>
+            <p v-if="updateOffer && installNotice" class="am-up__warn" role="status">
+              {{ installNotice }}
+            </p>
+            <div class="am-modal__actions">
+              <button
+                v-if="updateOffer"
+                class="am-btn am-btn--ghost"
+                type="button"
+                @click="onClose"
+              >
+                {{ downloading ? 'Свернуть' : 'Позже' }}
+              </button>
+              <button
+                v-if="updateOffer"
+                ref="go"
+                class="am-btn am-btn--soft am-up__go"
+                type="button"
+                :aria-busy="downloading || undefined"
+                :aria-disabled="downloading || undefined"
+                @click="onInstall"
+              >
+                <span v-if="downloading" class="am-up__spinner" aria-hidden="true" />
+                {{ downloading ? 'Скачивание…' : 'Установить' }}
+              </button>
+              <button
+                v-else
+                ref="go"
+                class="am-btn am-btn--soft am-up__go"
+                type="button"
+                @click="onClose"
+              >
+                Понятно
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -174,14 +197,18 @@ onBeforeUnmount(() => {
 .am-modal {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 62;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
-  /* Системные полосы прибавлены к полю: навбар в три кнопки в env() не приходит. */
-  padding: calc(24px + max(env(safe-area-inset-top), var(--am-sys-top)))
-    calc(24px + env(safe-area-inset-right))
-    calc(24px + max(env(safe-area-inset-bottom), var(--am-sys-bottom)))
-    calc(24px + env(safe-area-inset-left));
+  padding: calc(var(--am-sys-top, 0px) + 8px) 12px calc(var(--am-sys-bottom, 0px) + 8px);
+}
+
+@supports (padding-top: max(0px, env(safe-area-inset-top))) {
+  .am-modal {
+    padding: var(--am-modal-top) calc(12px + env(safe-area-inset-right, 0px)) var(--am-modal-bottom)
+      calc(12px + env(safe-area-inset-left, 0px));
+  }
 }
 
 /* Подложка красится темой, а не чёрным литералом: на светлой теме чёрная вуаль читалась провалом в экране. */
@@ -196,8 +223,13 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(560px, 100%);
-  max-height: min(640px, 88vh);
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  max-width: 560px;
+  max-height: 100%;
+  max-height: min(640px, 100%);
+  overflow: hidden;
   background: var(--am-panel-2);
   border: 1px solid var(--am-line);
   border-radius: var(--am-r-m);
@@ -208,7 +240,7 @@ onBeforeUnmount(() => {
 @keyframes am-modal-in {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.985);
+    transform: scale(0.985);
   }
   to {
     opacity: 1;
@@ -229,7 +261,7 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-width: 0;
   margin: 0;
-  font-size: 15px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--am-text);
 }
@@ -238,10 +270,10 @@ onBeforeUnmount(() => {
   display: grid;
   flex: none;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 44px;
+  height: 44px;
   font: inherit;
-  font-size: 13px;
+  font-size: 16px;
   line-height: 1;
   color: var(--am-dim);
   cursor: pointer;
@@ -266,43 +298,47 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
+  min-width: 0;
   gap: 11px;
   min-height: 0;
   padding: 16px 18px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   font-size: 13px;
   line-height: 1.6;
   color: var(--am-dim);
-}
-
-/* Тело берёт фокус, но подсветки на нём быть не должно: правило .am-lite :focus-visible
-   залило бы акцентом всю страницу текста. */
-.am-modal__body:focus-visible {
-  outline: none;
-  box-shadow: none;
 }
 
 .am-modal__body p {
   margin: 0;
 }
 
-.am-up__lead {
-  color: var(--am-text);
-}
-
 /* Описание выпуска — как его написали: переносы сохранены, шрифт ровный, без моноширинной сетки. */
 .am-up__notes {
+  min-width: 0;
   padding: 11px 13px;
   color: var(--am-dim);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   background: var(--am-fill-1);
   border: 1px solid var(--am-line-soft);
   border-radius: var(--am-r-m);
 }
 
-/* Предупреждение тем же тоном, что и вопросы в панели: это не поломка, красным его показывать неправильно. */
+.am-up__notes > strong,
+.am-up__notes > span {
+  display: block;
+}
+
+.am-up__notes > strong {
+  color: var(--am-text);
+}
+
 .am-up__warn {
+  margin: 0;
   padding: 11px 13px;
+  font-size: 13px;
   background: color-mix(in srgb, var(--am-warn) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--am-warn) 42%, transparent);
   border-radius: var(--am-r-m);
@@ -310,11 +346,16 @@ onBeforeUnmount(() => {
 
 /* Кнопки стоят внизу рамки, а не в теле: прокручивается только текст выпуска. */
 .am-modal__foot {
-  display: flex;
+  display: grid;
   flex: none;
   gap: 10px;
   padding: 13px 18px 16px;
   border-top: 1px solid var(--am-line-soft);
+}
+
+.am-modal__actions {
+  display: flex;
+  gap: 10px;
 }
 
 /* Главная кнопка тянется: на пульте попасть в широкую цель легче, чем в узкую. */
@@ -322,36 +363,29 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
 }
 
-/* Телефон: центр экрана и границы как у прочих оверлеев — токены держат системные полосы;
-   флекс вместо сетки: авто-трек grid рос по содержимому и уводил коробку за край. */
-@media (max-width: 640px) {
-  .am-modal {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding-block: var(--am-modal-top) var(--am-modal-bottom);
-    padding-inline: 12px;
-  }
+.am-up__go[aria-busy='true'] {
+  cursor: progress;
+}
 
-  .am-modal__box {
-    width: 100%;
-    max-height: 100%;
-    overflow: hidden;
-  }
+.am-up__spinner {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  border: 2px solid currentcolor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: am-up-spin 0.8s linear infinite;
+}
 
-  .am-modal__title {
-    font-size: 17px;
-  }
-
-  .am-modal__x {
-    width: 44px;
-    height: 44px;
-    font-size: 16px;
+@keyframes am-up-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .am-modal__box {
+  .am-modal__box,
+  .am-up__spinner {
     animation: none;
   }
 }

@@ -111,9 +111,9 @@ function textOrNull(value: string | null): string | null {
   return clean === '' ? null : clean
 }
 
-/** Похоже ли на адрес наружу. */
-function isWeb(url: string): boolean {
-  return /^https?:\/\//i.test(url)
+/** Картинки в описаниях загружаются по HTTPS. */
+function isHttps(url: string): boolean {
+  return /^https:\/\//i.test(url)
 }
 
 /** Номер MAL из адреса тайтла: /animes/5114-… и /animes/z5114-…. */
@@ -144,13 +144,24 @@ function webAim(raw: string | null): RichAim | null {
   const asked = (raw ?? '').trim()
   if (asked === '') return null
 
-  const url = asked.startsWith('/') ? shikiOrigin() + asked : asked
-  if (!isWeb(url)) return null
+  let url = asked
+  if (asked.startsWith('//')) url = 'https:' + asked
+  else if (asked.startsWith('/')) url = shikiOrigin() + asked
+  if (!/^https?:\/\//i.test(url)) return null
+
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return null
+  }
+  if (parsed.username || parsed.password) return null
+  if (parsed.hostname === 'tauri.localhost' || parsed.hostname === 'ipc.localhost') return null
 
   const person = personFromUrl(url)
   if (person !== null) return person
 
-  const malId = malFromUrl(url)
+  const malId = SHIKI_HOST_RE.test(url) ? malFromUrl(parsed.pathname) : null
   return malId === null ? { kind: 'web', url } : { kind: 'media', malId, url }
 }
 
@@ -171,14 +182,51 @@ function entityAim(path: string, arg: string | null): RichAim | null {
   return who === undefined ? { kind: 'web', url } : { kind: 'person', who, shikiId: id, url }
 }
 
+/** Подпись самозакрывающейся сущности: Shikimori ставит её после ID,
+ * например `[character=299240 ди]`. Слаг после дефиса подписью не является. */
+function entityLabel(arg: string | null): string {
+  const value = (arg ?? '').trim()
+  const match = /^\d+(?:-[^\s]+)?\s+(.+)$/.exec(value)
+  return match?.[1]?.trim() ?? ''
+}
+
 function newFrame(kind: Frame['kind'], label = '', who: string | null = null): Frame {
   return { kind, label, who, blocks: [], items: [] }
 }
 
+function stripHtmlTags(value: string): string {
+  let out = ''
+  let inTag = false
+
+  for (const char of value) {
+    if (char === '<') {
+      inTag = true
+      continue
+    }
+    if (char === '>' && inTag) {
+      inTag = false
+      continue
+    }
+    if (!inTag) out += char
+  }
+
+  return out
+}
+
 /** Приводит разметку AniList и остатки HTML к тому же BBcode: дальше работает один разбор. */
 function toBbcode(text: string): string {
-  return (
+  return stripHtmlTags(
     text
+      // Shikimori REST can return rich HTML while the plain field loses all
+      // character links. Preserve href targets and visible labels before
+      // removing the remaining HTML.
+      .replace(/<a\b[^>]*\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, '[url=$1]$2[/url]')
+      // Shikimori wraps spoilers in a labeled block instead of BBCode. Convert
+      // the complete block before stripping the surrounding HTML elements.
+      .replace(
+        /<div\b(?=[^>]*\bclass=["'][^"']*\bb-spoiler_block\b[^"']*["'])[^>]*>\s*<span\b[^>]*>([\s\S]*?)<\/span>\s*<div\b[^>]*>([\s\S]*?)<\/div>\s*<\/div>/gi,
+        '[spoiler=$1]$2[/spoiler]',
+      )
       // Переносы AniList приезжают тегом даже при asHtml: false.
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<(?:i|em)>/gi, '[i]')
@@ -189,11 +237,10 @@ function toBbcode(text: string): string {
       .replace(/<\/u>/gi, '[/u]')
       .replace(/<(?:s|strike|del)>/gi, '[s]')
       .replace(/<\/(?:s|strike|del)>/gi, '[/s]')
-      // Прочая разметка HTML описанию не нужна: абзацы и списки у нас свои.
-      .replace(/<[^>]+>/g, '')
+      // Прочая разметка HTML удаляется единым проходом после преобразований.
       // Спойлер AniList: ~!скрытое!~
       .replace(/~!([\s\S]*?)!~/g, '[spoiler]$1[/spoiler]')
-      // Ссылка маркдауном: [подпись](адрес)
+      // Ссылка маркдауном: [подпись](адрес). Обе веб-схемы идут в разбор URL.
       .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '[url=$2]$1[/url]')
       // Картинка AniList: img(адрес) и img250(адрес)
       .replace(/\bimg\d*\((https?:\/\/[^)\s]+)\)/gi, '[img]$1[/img]')
@@ -201,7 +248,7 @@ function toBbcode(text: string): string {
       .replace(/__([^\n_]+)__/g, '[b]$1[/b]')
       // Курсив подчёркиванием только по краям слова: иначе рвутся имена_файлов.
       .replace(/(^|[\s(«"])_([^\n_]+)_(?=$|[\s).,!?:;»"])/gm, '$1[i]$2[/i]')
-      .replace(/^[ \t]*(?:\*\*\*|---)[ \t]*$/gm, '[hr]')
+      .replace(/^[ \t]*(?:\*\*\*|---)[ \t]*$/gm, '[hr]'),
   )
 }
 
@@ -291,13 +338,13 @@ export function parseRich(raw: string | null | undefined): RichBlock[] {
   }
 
   /** Ссылка без подписи: текст за тегом остаётся текстом, чужой адрес подписывает сам себя. */
-  function bareLink(next: RichAim | null): void {
+  function bareLink(next: RichAim | null, text = ''): void {
     closeLink()
     if (next === null) return
 
     parts.push({
       kind: 'link',
-      text: next.kind === 'web' ? next.url : '',
+      text: text || (next.kind === 'web' ? next.url : ''),
       face: face(),
       aim: next,
     })
@@ -351,7 +398,7 @@ export function parseRich(raw: string | null | undefined): RichBlock[] {
 
     const direct = (arg ?? '').trim()
     imageOn = true
-    imageText = isWeb(direct) ? direct : ''
+    imageText = isHttps(direct) ? direct : ''
   }
 
   function closeImage(): void {
@@ -360,7 +407,7 @@ export function parseRich(raw: string | null | undefined): RichBlock[] {
     imageOn = false
     const url = imageText.trim()
     imageText = ''
-    if (!isWeb(url)) return
+    if (!isHttps(url)) return
 
     flushLine()
     top().blocks.push({ kind: 'image', url })
@@ -432,7 +479,7 @@ export function parseRich(raw: string | null | undefined): RichBlock[] {
     if (path !== undefined) {
       if (tag.close) closeLink()
       else if (hasPair(tag.name, after)) openLink(entityAim(path, tag.arg))
-      else bareLink(entityAim(path, tag.arg))
+      else bareLink(entityAim(path, tag.arg), entityLabel(tag.arg))
       return
     }
 
@@ -465,4 +512,39 @@ export function parseRich(raw: string | null | undefined): RichBlock[] {
   while (stack.length > 1) closeFrame(top().kind)
 
   return stack[0]!.blocks
+}
+
+const PREVIEW_ENTITIES: Readonly<Record<string, string | undefined>> = {
+  '&nbsp;': ' ',
+  '&amp;': '&',
+  '&quot;': '"',
+  '&#39;': "'",
+}
+
+/** Собирает текст для интерполяции в баннере, сохраняя подписи ссылок. */
+export function descriptionPreviewText(raw: string | null | undefined): string {
+  const pending = parseRich(raw).reverse()
+  const lines: string[] = []
+  const textOf = (parts: RichPart[]) => parts.map((part) => part.text).join('')
+
+  while (pending.length > 0) {
+    const block = pending.pop()!
+    if (block.kind === 'para') lines.push(textOf(block.parts))
+    else if (block.kind === 'list') {
+      for (const item of block.items) lines.push(textOf(item))
+    } else if (block.kind === 'quote' || block.kind === 'spoiler') {
+      for (let index = block.blocks.length - 1; index >= 0; index -= 1) {
+        pending.push(block.blocks[index]!)
+      }
+    }
+  }
+
+  return lines
+    .join(' ')
+    .replace(
+      /&(?:nbsp|amp|quot|#39);/gi,
+      (entity) => PREVIEW_ENTITIES[entity.toLowerCase()] ?? entity,
+    )
+    .replace(/\s+/g, ' ')
+    .trim()
 }

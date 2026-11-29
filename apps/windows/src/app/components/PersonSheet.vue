@@ -5,28 +5,35 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowReactive, watch } fro
 import {
   fetchCharacterCard,
   fetchStaffCard,
+  fetchStaffCharacters,
   type CharacterCard,
   type PersonTarget,
   type StaffCard,
 } from '@/api/anilist-person'
 import { fetchStaffWorks, type StaffWork } from '@/api/anilist-staff-works'
-import { Bridge } from '@/bridge'
 import { keepAllowed } from '@/core/adult'
 import { peekRussianName, prefetchRussianNames } from '@/core/media-title'
+import { personLinks, type PersonLink } from '@/core/person-links'
 import {
   askRussianPersonFull,
   getRussianPerson,
   peekRussianPerson,
   type RussianPerson,
 } from '@/core/person-title'
+import {
+  personCardFacts,
+  selectPersonBiography,
+  splitPersonDescription,
+} from '@/core/person-summary'
 import { settings } from '@/core/settings'
 import { Logger } from '@/utils/logger'
 
 import { genderWord, langWord, occupationWord } from '../labels'
-import { personLinks, type PersonLink } from '../person-links'
+import { openDescriptionLink } from '../rich-open'
 import { navigate } from '../router'
 import { holdDialog } from '../dialog-focus'
 
+import PersonSummary from './PersonSummary.vue'
 import RichText from './RichText.vue'
 import SakuraBloom from './SakuraBloom.vue'
 
@@ -41,6 +48,13 @@ const WORK_CHUNK = 10
 
 /** Сэйю из карточки персонажа. */
 type VoiceActor = NonNullable<CharacterCard['media']>['edges'][number]['voiceActors'][number]
+type Tab = 'desc' | 'works' | 'characters' | 'voices'
+const TAB_WORDS: Record<Tab, string> = {
+  desc: 'Описание',
+  works: 'Работы',
+  characters: 'Персонажи',
+  voices: 'Голоса',
+}
 
 /** Кто показан сейчас: из окна персонажа можно шагнуть в карточку сэйю. */
 const current = ref<PersonTarget>(props.start)
@@ -53,8 +67,21 @@ const depth = ref(0)
 
 const charCard = ref<CharacterCard | null>(null)
 const staffCard = ref<StaffCard | null>(null)
+const anilistCard = computed(() => charCard.value ?? staffCard.value)
+const anilistDescription = computed(() => splitPersonDescription(anilistCard.value?.description))
+const summary = computed(() => {
+  const card = anilistCard.value
+  if (!card) return []
+  const fields = personCardFacts(card, {
+    gender: genderWord,
+    occupation: occupationWord,
+    language: langWord,
+  })
+  return [...fields, ...anilistDescription.value.facts]
+})
 const busy = ref(true)
 const expanded = ref(false)
+const tab = ref<Tab>('desc')
 
 /** Карточка не доехала даже с повтором: прежде это выглядело как «карточки нет», лечила перезагрузка. */
 const cardFailed = ref(false)
@@ -93,20 +120,16 @@ function translateAllowed(): boolean {
 
 /** Описание из загруженных данных: русское важнее английского.
  *  Пока русский источник не ответил, чужой текст скрыт — иначе он подменится русским на глазах. */
-function rawDesc(): string {
-  if (ruWait.value) return ''
-  if (ruPerson.value?.description) return ruPerson.value.description
-  return (
-    (current.value.kind === 'character'
-      ? charCard.value?.description
-      : staffCard.value?.description) ?? ''
-  )
-}
+const biography = computed(() =>
+  ruWait.value
+    ? null
+    : selectPersonBiography(ruPerson.value?.description, anilistDescription.value.description),
+)
 
 /** Длинное ли описание. Резать по символам нельзя — в тексте разметка, рез попадал в середину тега;
  *  длина лишь признак, что описание надо сложить по высоте. */
 function longDesc(): boolean {
-  return rawDesc().length > DESC_LIMIT
+  return (biography.value?.text.length ?? 0) > DESC_LIMIT
 }
 
 /** Ссылка на карточку AniList: своя страница из ответа, а запасная — из самой плитки. */
@@ -115,38 +138,57 @@ function anilistUrl(): string | null {
   return card?.siteUrl ?? current.value.siteUrl
 }
 
-/** Откуда взят текст под именем. Ссылка на Шикимори честна только когда описание пришло оттуда:
- *  номер известен из того же ответа, но страницы у источника может не быть вовсе. */
-function descSource(): { shikiId: number | null; fromShiki: boolean } {
-  const ru = ruPerson.value
-  const text = ru?.description?.trim() ?? ''
-  return { shikiId: ru?.shikiId ?? null, fromShiki: text !== '' }
-}
-
 /** Хвост под описанием: адреса, а не названия — на ПК ссылка должна быть ссылкой. */
 const descLinks = computed<PersonLink[]>(() =>
   personLinks({
     kind: current.value.kind,
     siteUrl: anilistUrl(),
-    ...descSource(),
+    shikiId: ruPerson.value?.shikiId ?? null,
+    fromShiki: biography.value?.fromShiki ?? false,
   }),
 )
 
-/** Уводит наружу через оболочку: переход в том же окне унёс бы само приложение. */
-function onOpen(url: string): void {
-  void Bridge.shell.openExternal(url).catch((e) => {
-    Logger('WARN', `Карточка человека: внешняя ссылка не открылась (${url})`, e)
-  })
-}
-
 /** Видимые работы: отбор 18+ живёт на слое показа, а не в запросе. */
 function shownWorks(): readonly StaffWork[] {
-  return keepAllowed(works.value, (work) => work.isAdult)
+  return keepAllowed(
+    works.value,
+    (work) => work.isAdult,
+    (work) => (work.regulated ? [{ name: 'regulated', rank: 100 }] : null),
+  )
 }
 
 /** Название работы: русское, когда фон уже добыл, иначе как пришло. */
 function workName(work: StaffWork): string {
   return ruWorks.get(work.mediaId) ?? work.name
+}
+
+function staffCharacters(): StaffCard['characters'] {
+  return current.value.kind === 'staff' ? (staffCard.value?.characters ?? []) : []
+}
+
+function characterName(item: StaffCard['characters'][number]): string {
+  return item.node.name.full
+}
+
+function characterWork(item: StaffCard['characters'][number]): string {
+  const media = item.media[0]
+  return media?.title.romaji ?? media?.title.english ?? ''
+}
+
+function shownTabs(): Tab[] {
+  const out: Tab[] = []
+  if (biography.value) out.push('desc')
+  if (current.value.kind === 'staff') {
+    if (staffCharacters().length > 0) out.push('characters')
+    if (shownWorks().length > 0) out.push('works')
+  }
+  if (current.value.kind === 'character' && voiceActors().length > 0) out.push('voices')
+  return out
+}
+
+function shownTab(): Tab {
+  const tabs = shownTabs()
+  return tabs.includes(tab.value) ? tab.value : (tabs[0] ?? 'desc')
 }
 
 function fullName(): string {
@@ -167,52 +209,6 @@ function altNames(): string[] {
 function largeImage(): string | null {
   const card = current.value.kind === 'character' ? charCard.value : staffCard.value
   return card?.image?.large ?? current.value.image ?? null
-}
-
-const MONTHS_RU = [
-  'января',
-  'февраля',
-  'марта',
-  'апреля',
-  'мая',
-  'июня',
-  'июля',
-  'августа',
-  'сентября',
-  'октября',
-  'ноября',
-  'декабря',
-]
-
-const MONTHS_RU_NOM = [
-  'январь',
-  'февраль',
-  'март',
-  'апрель',
-  'май',
-  'июнь',
-  'июль',
-  'август',
-  'сентябрь',
-  'октябрь',
-  'ноябрь',
-  'декабрь',
-]
-
-/** Дата { year, month, day } по-русски: «4 декабря», «декабрь 1995», «1995». */
-function fmtDate(
-  d: { year: number | null; month: number | null; day: number | null } | null,
-): string {
-  if (!d) return ''
-  const day = d.day ?? 0
-  const month = d.month ?? 0
-  const year = d.year ?? 0
-  if (month < 1 || month > 12) return year > 0 ? String(year) : ''
-  // Диапазон месяца проверен выше, элемент есть всегда.
-  const monthGen = MONTHS_RU[month - 1]!
-  const monthNom = MONTHS_RU_NOM[month - 1]!
-  if (day > 0) return year > 0 ? `${day} ${monthGen} ${year}` : `${day} ${monthGen}`
-  return year > 0 ? `${monthNom} ${year}` : monthNom
 }
 
 /** Сэйю без повторов: один человек — одна строка, сколько бы аниме ни было. */
@@ -315,6 +311,7 @@ async function load(target: PersonTarget): Promise<void> {
   ruWorks.clear()
   ruVoices.clear()
   expanded.value = false
+  tab.value = 'desc'
   busy.value = true
   cardFailed.value = false
   ruFailed.value = false
@@ -349,6 +346,13 @@ async function load(target: PersonTarget): Promise<void> {
     const ask = await fetchStaffCard(target.personId)
     if (!alive || mine !== run) return
     staffCard.value = ask.card
+    if (staffCard.value && staffCard.value.characters.length === 0) {
+      try {
+        staffCard.value.characters = await fetchStaffCharacters(staffCard.value.name.full)
+      } catch (e) {
+        Logger('WARN', 'Карточка персоны: персонажи сэйю не доехали', e)
+      }
+    }
     cardFailed.value = ask.state === 'fail'
   }
   if (!alive || mine !== run) return
@@ -381,6 +385,19 @@ function openVoice(va: VoiceActor): void {
     native: va.name.native,
     image: va.image?.large ?? va.image?.medium ?? null,
     siteUrl: va.siteUrl,
+  })
+}
+
+function openCharacter(item: StaffCard['characters'][number]): void {
+  history.push(current.value)
+  depth.value = history.length
+  void load({
+    kind: 'character',
+    personId: item.node.id,
+    name: item.node.name.full,
+    native: item.node.name.native,
+    image: item.node.image?.large ?? item.node.image?.medium ?? null,
+    siteUrl: item.node.siteUrl,
   })
 }
 
@@ -460,35 +477,6 @@ onBeforeUnmount(() => {
             <p v-if="altNames().length" class="am-ps-names__alt">
               {{ altNames().join(' · ') }}
             </p>
-
-            <!-- Стафф: занятия, язык, город -->
-            <template v-if="current.kind === 'staff' && staffCard">
-              <p v-if="staffCard.primaryOccupations?.length" class="am-dim am-ps-names__occ">
-                {{ staffCard.primaryOccupations.map(occupationWord).join(', ') }}
-              </p>
-              <p v-if="staffCard.languageV2" class="am-dim">
-                {{ langWord(staffCard.languageV2)
-                }}<template v-if="staffCard.homeTown">, {{ staffCard.homeTown }}</template>
-              </p>
-              <p v-if="fmtDate(staffCard.dateOfBirth)" class="am-dim">
-                {{ fmtDate(staffCard.dateOfBirth)
-                }}<template v-if="fmtDate(staffCard.dateOfDeath)">
-                  &nbsp;—&nbsp;{{ fmtDate(staffCard.dateOfDeath) }}</template
-                >
-              </p>
-            </template>
-
-            <!-- Персонаж: пол, возраст, дата рождения -->
-            <template v-if="current.kind === 'character' && charCard">
-              <p v-if="charCard.gender || charCard.age" class="am-dim">
-                <template v-if="charCard.gender">{{ genderWord(charCard.gender) }}</template
-                ><template v-if="charCard.gender && charCard.age"> · </template
-                ><template v-if="charCard.age">{{ charCard.age }}</template>
-              </p>
-              <p v-if="fmtDate(charCard.dateOfBirth)" class="am-dim">
-                {{ fmtDate(charCard.dateOfBirth) }}
-              </p>
-            </template>
           </div>
 
           <!-- Управление окном одной группой в правом углу: шаг назад по цепочке
@@ -525,6 +513,13 @@ onBeforeUnmount(() => {
       </header>
 
       <div ref="box" class="am-sheet__body">
+        <PersonSummary
+          v-if="summary.length"
+          :key="current.kind + ':' + current.personId"
+          :facts="summary"
+          @inside="emit('close')"
+        />
+
         <!-- Скелетон -->
         <template v-if="busy">
           <span class="am-skeleton am-ps-skel" />
@@ -541,24 +536,50 @@ onBeforeUnmount(() => {
 
           <!-- Недоезд говорится прямо и лечится кнопкой: молчаливый постер
                заставлял перезагружать всё окно. -->
-          <div v-if="cardFailed || ruFailed" class="am-ps-fail">
+          <div v-if="cardFailed || (ruFailed && !biography)" class="am-ps-fail">
             <p class="am-ps-fail__word">
-              {{ cardFailed ? 'Карточку загрузить не удалось.' : 'Русское описание не доехало.' }}
+              {{ cardFailed ? 'Не удалось загрузить карточку' : 'Не удалось загрузить описание' }}
             </p>
             <button class="am-btn am-btn--ghost" type="button" @click="retry">Повторить</button>
           </div>
 
+          <div v-if="!busy && shownTabs().length > 1" class="am-ps-tabs" role="tablist">
+            <button
+              v-for="one in shownTabs()"
+              :key="one"
+              class="am-ps-tab"
+              :class="{ 'am-ps-tab--on': shownTab() === one }"
+              type="button"
+              role="tab"
+              :aria-selected="shownTab() === one"
+              @click="tab = one"
+            >
+              {{ TAB_WORDS[one] }}
+            </button>
+          </div>
+
+          <p v-if="shownTab() === 'desc' && biography && !biography.fromShiki" class="am-ps-lang">
+            Описание AniList
+          </p>
+          <p
+            v-else-if="
+              !busy && !ruWait && !cardFailed && !ruFailed && !biography && shownTab() === 'desc'
+            "
+            class="am-ps-lang"
+          >
+            Описание отсутствует
+          </p>
           <div
-            v-if="rawDesc()"
+            v-if="shownTab() === 'desc' && biography"
             class="am-ps-desc"
             :class="{ 'am-ps-desc--fold': longDesc() && !expanded }"
           >
             <!-- Ссылка на тайтл закрывает окно (иначе карточка откроется за ним незамеченной),
                  а ссылка на человека — нет: окно уже показывает нового. -->
-            <RichText :text="rawDesc()" @inside="emit('close')" />
+            <RichText :blocks="biography.blocks" @inside="emit('close')" />
           </div>
           <button
-            v-if="longDesc() && !expanded"
+            v-if="shownTab() === 'desc' && longDesc() && !expanded"
             class="am-btn am-btn--ghost am-ps-wide"
             type="button"
             @click="expanded = true"
@@ -568,22 +589,23 @@ onBeforeUnmount(() => {
 
           <!-- Откуда взят текст и где лежит сама карточка. Без хвоста текст выглядит нашим,
                а по источнику это не так: описание и имя приходят с Шикимори. -->
-          <p v-if="descLinks.length > 0" class="am-ps-tail">
+          <p v-if="shownTab() === 'desc' && descLinks.length > 0" class="am-ps-tail">
             <template v-for="(link, at) in descLinks" :key="link.key">
               <span v-if="at > 0" class="am-ps-tail__dot" aria-hidden="true">·</span>
               <a
                 v-tip="link.hint"
                 class="am-ps-tail__link"
                 :href="link.url"
-                @click.prevent="onOpen(link.url)"
+                @click.prevent="openDescriptionLink(link.url)"
                 >{{ link.text }}</a
               >
             </template>
           </p>
 
           <!-- Работы (только для авторов): полка постеров с переходом внутрь -->
-          <template v-if="current.kind === 'staff' && shownWorks().length">
-            <h4 class="am-ps-sub">Работы</h4>
+          <template
+            v-if="shownTab() === 'works' && current.kind === 'staff' && shownWorks().length"
+          >
             <div class="am-rail am-ps-works">
               <button
                 v-for="work in shownWorks()"
@@ -610,9 +632,34 @@ onBeforeUnmount(() => {
             </div>
           </template>
 
+          <div v-else-if="shownTab() === 'characters'" class="am-ps-voices">
+            <button
+              v-for="item in staffCharacters()"
+              :key="item.node.id"
+              class="am-ps-va"
+              type="button"
+              @click="openCharacter(item)"
+            >
+              <img
+                v-if="item.node.image?.medium || item.node.image?.large"
+                class="am-ps-va__art"
+                :src="item.node.image?.medium ?? item.node.image?.large ?? undefined"
+                :alt="characterName(item)"
+              />
+              <span v-else class="am-ps-va__art am-ps-va__art--empty" aria-hidden="true">{{
+                characterName(item).slice(0, 1)
+              }}</span>
+              <span class="am-ps-va__name">{{ characterName(item) }}</span>
+              <small v-if="characterWork(item)" class="am-ps-va__role">{{
+                characterWork(item)
+              }}</small>
+            </button>
+          </div>
+
           <!-- Сэйю (только для персонажей): строка кликабельна, окно то же -->
-          <template v-if="current.kind === 'character' && voiceActors().length">
-            <h4 class="am-ps-sub">Голоса</h4>
+          <template
+            v-if="shownTab() === 'voices' && current.kind === 'character' && voiceActors().length"
+          >
             <div class="am-ps-voices">
               <button
                 v-for="va in voiceActors()"
@@ -651,6 +698,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.am-ps-lang {
+  margin: 0;
+  color: var(--am-dim);
+  font-size: 12px;
+}
+
 .am-sheet {
   position: fixed;
   inset: 0;
@@ -710,6 +763,36 @@ onBeforeUnmount(() => {
   gap: 12px;
   padding-right: 4px;
   overflow-y: auto;
+}
+
+.am-ps-tabs {
+  display: flex;
+  gap: 8px;
+}
+
+.am-ps-tab {
+  height: var(--am-ctl);
+  padding: 0 15px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--am-dim);
+  cursor: pointer;
+  background: var(--am-fill-1);
+  border: 1px solid var(--am-line-soft);
+  border-radius: var(--am-r-cap);
+}
+
+.am-ps-tab:hover,
+.am-ps-tab:focus-visible {
+  color: var(--am-text);
+  background: var(--am-fill-2);
+}
+
+.am-ps-tab--on {
+  color: var(--am-text);
+  background: rgb(var(--am-accent-rgb) / 0.16);
+  border-color: rgb(var(--am-accent-rgb) / 0.55);
 }
 
 /* Управление окном одной группой в правом углу шапки:
@@ -885,10 +968,6 @@ onBeforeUnmount(() => {
   color: var(--am-faint);
 }
 
-.am-ps-names__occ {
-  margin-top: 4px;
-}
-
 /* Хвост под описанием: откуда текст и где сама карточка. Тем же приёмом, что и под
    описанием аниме, — бледная справка, подчёркивание появляется под мышью. */
 .am-ps-tail {
@@ -919,6 +998,7 @@ onBeforeUnmount(() => {
 /* Описание лежит на своей подложке: стена текста без границ не читалась.
    Переносы и разметку держит сам RichText, здесь только типографика. */
 .am-ps-desc {
+  flex: none;
   margin: 0;
   padding: 14px 16px;
   font-size: 14px;
@@ -1094,6 +1174,15 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   transition: color var(--am-fast) var(--am-ease);
+}
+
+.am-ps-va__role {
+  margin-left: auto;
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--am-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Стрелка говорит, что строка ведёт дальше: без неё клик не угадать. Свой кружок не для красоты:

@@ -15,7 +15,7 @@ on:
       tag:
         description: 'Тег выпуска'
         required: true
-        default: 'android-tv-v3.1.2'
+        default: 'android-tv-v3.3.1'
       dry:
         description: 'Пробный прогон: собрать и подписать, но релиз не публиковать'
         type: boolean
@@ -134,7 +134,7 @@ jobs:
       # Проверка до сборки. Без неё пустой секрет всплывает через семь минут
       # компиляции и валит apksigner ошибкой про DER («Tag number over 30»), из
       # которой ключа не видно: ключа там и не было. Имена секретов — те же, что
-      # ждут шаги ниже; значения скопированы из Animori-TV вручную, API их не
+      # ждут шаги ниже; значения заданы в секретах выпуска, API их не
       # отдаёт.
       - name: Проверка секретов подписи
         env:
@@ -161,6 +161,17 @@ jobs:
 
       # Сборка. Файл выходит неподписанным — так делает Tauri и на компьютере:
       # ключа выпуска у него нет. Подписываем следующим шагом.
+      # Тексты лицензий и перечень компонентов внутрь APK: каталог assets Gradle пакует как
+      # есть, файлы лежат в assets/licenses. Генератор падает, если пакет можно взять только
+      # под лицензией вне deny.toml или у него нет текста.
+      - name: Уведомления о лицензиях
+        # Копия в out/ — для страницы выпуска: артефакт прогона собирается из одного каталога,
+        # иначе upload-artifact сохранит пути от общего предка и APK уедут из dist/.
+        run: |
+          node ../../tools/gen-third-party.mjs --texts android-tv --out src-tauri/gen/android/app/src/main/assets/licenses
+          mkdir -p out
+          cp src-tauri/gen/android/app/src/main/assets/licenses/THIRD-PARTY-LICENSES.txt out/
+
       - name: Сборка APK
         run: npm run tauri -- android build -t ${{ matrix.cli }}
 
@@ -225,7 +236,11 @@ jobs:
           # upload-artifact нет параметра working-directory, и defaults.run его
           # не подставляет. Шаг выше пишет в apps/android-tv/out, а загрузчик искал
           # в корне и рапортовал «No files were found» при живом файле.
-          path: apps/android-tv/out/AniMori_${{ steps.ver.outputs.version }}_${{ matrix.abi }}.apk
+          # Вместе с APK — тексты лицензий из того же прогона: publish кладёт их на страницу
+          # выпуска рядом с APK. У обеих разрядностей файл одинаковый.
+          path: |
+            apps/android-tv/out/AniMori_${{ steps.ver.outputs.version }}_${{ matrix.abi }}.apk
+            apps/android-tv/out/THIRD-PARTY-LICENSES.txt
           if-no-files-found: error
 
   publish:
@@ -258,52 +273,11 @@ jobs:
           fi
           echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
 
-      # Описание релиза берётся из ведущего абзаца раздела: подробности лежат
-      # в CHANGELOG.md, а в окно обновления целиком раздел не лезет.
       - name: Описание релиза из CHANGELOG
         id: notes
-        run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import pathlib
-
-          lines = pathlib.Path('CHANGELOG.md').read_text(encoding='utf-8').splitlines()
-
-          # Заголовок раздела — «## [версия]». Редактор умеет экранировать скобку
-          # («## \[3.0.2]»), и такой заголовок разделом тоже считаем: выпуск не должен
-          # падать из-за одной кавычки в заголовке.
-          def is_section(line):
-              return line.startswith('## ') and line.replace('\\', '').lstrip('#').strip().startswith('[')
-
-          marks = [i for i, line in enumerate(lines) if is_section(line)]
-          if not marks:
-              raise SystemExit('В CHANGELOG.md не найдено ни одного раздела вида "## [версия]"')
-
-          start = marks[0] + 1
-          end = marks[1] if len(marks) > 1 else len(lines)
-
-          # Ведущий абзац: до первого подзаголовка любого уровня.
-          stop = end
-          for i in range(start, end):
-              if lines[i].lstrip().startswith('#'):
-                  stop = i
-                  break
-
-          body = '\n'.join(lines[start:stop]).strip()
-          if not body:
-              raise SystemExit('У раздела нет ведущего абзаца: нечего показать в окне обновления')
-
-          # Окно обновления урежет текст само (NOTES_LIMIT в src/app/update.ts),
-          # но длинное описание не нужно и на странице выпуска.
-          if len(body) > 1200:
-              body = body[:1200].rstrip() + '…'
-
-          # Подвал после обрезки, чтобы она его не съела: правовые документы на странице выпуска.
-          body += '\n\n— Политика: https://github.com/foulnike/Animori/blob/main/docs/PRIVACY.md · Условия: https://github.com/foulnike/Animori/blob/main/docs/TERMS.md'
-
-          print('body<<ANIMORI_NOTES')
-          print(body)
-          print('ANIMORI_NOTES')
-          PY
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: python3 ../../scripts/android-release-notes.py CHANGELOG.md "$RELEASE_VERSION" --github-output >> "$GITHUB_OUTPUT"
 
       - name: Собрать файлы выпуска
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
@@ -311,6 +285,23 @@ jobs:
           pattern: apk-*
           path: dist
           merge-multiple: true
+
+      # Контрольные суммы APK: ставят их вручную, в обход магазина, и сверить скачанное
+      # больше не с чем. Формат sha256sum, проверка — `sha256sum -c SHA256SUMS`.
+      # Каталог dist — от корня репозитория: туда его кладёт download-artifact.
+      - name: Контрольные суммы
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(*.apk)
+          if [[ ${#apks[@]} -ne 2 ]]; then
+            echo "::error::Ждали два APK (arm64 и armv7), нашлось: ${#apks[@]}"
+            exit 1
+          fi
+          sha256sum "${apks[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
 
       # Предварительный — обязательно, и это не про «бета». Адрес
       # `releases/latest` достаётся старым сборкам Windows: у них он вшит в бильник
@@ -333,4 +324,12 @@ jobs:
           body: ${{ steps.notes.outputs.body }}
           draft: false
           prerelease: true
-          files: dist/*.apk
+          # LICENSE и перечень зависимостей едут рядом с APK: MIT, Apache-2.0 и MPL-2.0
+          # требуют уведомления вместе с бинарником. Апдейтер выбирает APK по точному
+          # имени, лишние файлы выпуска ему не мешают.
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS
+            LICENSE
+            docs/THIRD-PARTY.md
+            dist/THIRD-PARTY-LICENSES.txt

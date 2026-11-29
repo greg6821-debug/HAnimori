@@ -14,6 +14,8 @@ import { genreWord } from '../labels'
 import { isWeakPlatform } from '../platform'
 import { currentRoute, navigate } from '../router'
 
+import { regulatedByTags } from '@/core/adult'
+
 import { scoreText, useMediaCard } from './media-card'
 
 const sheetOpen = ref(false)
@@ -54,7 +56,6 @@ const {
   card,
   busy,
   trouble,
-  franList,
   status,
   score10,
   progress,
@@ -160,7 +161,7 @@ watch(card, (now) => {
   <section class="am-page">
     <div v-if="mediaId === 0" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="question" /></span>
-      <span>Аниме не выбрано: в адресе нет номера.</span>
+      <span>Выберите аниме</span>
       <span>Откройте карточку из списков или поиска.</span>
     </div>
 
@@ -224,6 +225,12 @@ watch(card, (now) => {
                   </li>
                   <li v-for="item in facts" :key="item" class="am-pill">{{ item }}</li>
                   <li v-if="card.isAdult" class="am-pill am-pill--adult">18+</li>
+                  <li
+                    v-if="!card.isAdult && card.tags && regulatedByTags(card.tags)"
+                    class="am-pill am-pill--regulated"
+                  >
+                    18+
+                  </li>
                 </ul>
 
                 <ul v-if="card.genres.length > 0" class="am-pills">
@@ -280,7 +287,7 @@ watch(card, (now) => {
                   <span class="am-skeleton am-about__hold-line" />
                   <span class="am-skeleton am-about__hold-line am-about__hold-line--short" />
                 </div>
-                <p v-else class="am-hero__sub">Описания ни один источник не дал.</p>
+                <p v-else class="am-hero__sub">Описание отсутствует</p>
               </div>
 
               <p v-if="aboutSource !== ''" class="am-about__tail am-about__tail--art">
@@ -313,7 +320,7 @@ watch(card, (now) => {
                 <span class="am-skeleton am-about__hold-line" />
                 <span class="am-skeleton am-about__hold-line am-about__hold-line--short" />
               </div>
-              <p v-else class="am-dim">Описания ни один источник не дал.</p>
+              <p v-else class="am-dim">Описание отсутствует</p>
 
               <p v-if="aboutSource !== ''" class="am-about__tail">
                 Описание отсюда: {{ aboutSource }}

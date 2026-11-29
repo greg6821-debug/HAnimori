@@ -5,7 +5,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { keepAllowed } from '@/core/adult'
 import { editEntry, getEntry, initCollection } from '@/core/collection'
 import { countByStatus, countEntries, selectEntries } from '@/core/collection-view'
-import { partsCeiling, peekLook } from '@/core/media-looks'
+import { partsCeiling, peekLook, peekRegulated } from '@/core/media-looks'
 import { searchOwnList } from '@/core/media-search'
 import type { SnapshotEntry } from '@/core/snapshot'
 import { Logger } from '@/utils/logger'
@@ -116,7 +116,6 @@ const shown = computed(() =>
 const hasMore = computed(() => picked.value > rows.value.length)
 
 /** Сколько ещё скрыто: число на кнопке честнее голого «ещё». */
-const restCount = computed(() => Math.max(0, picked.value - rows.value.length))
 
 /** Запись в правке из памяти коллекции. undefined — окно не показывается. */
 const editRow = computed<SnapshotEntry | undefined>(() => {
@@ -162,7 +161,11 @@ function describe(e: unknown): string {
 function redraw(): void {
   // Взрослое прячется и здесь: тумблер один на всё приложение. Числа считаются по видимому, а спрятанное сказано словами ниже — так счёт и список сходятся.
   const raw = searching.value ? foundEntries : selectEntries({ status: [activeStatus.value] })
-  const list = keepAllowed(raw, (entry) => entry.isAdult)
+  const list = keepAllowed(
+    raw,
+    (entry) => entry.isAdult,
+    (entry) => (peekRegulated(entry.mediaId) ? [{ name: 'regulated', rank: 100 }] : null),
+  )
 
   counts.value = countByStatus({ hideAdult: true })
   total.value = countEntries({ hideAdult: true })
@@ -402,7 +405,8 @@ onBeforeUnmount(() => {
           v-model="word"
           class="am-find__field"
           type="search"
-          placeholder="Поиск по своему списку"
+          aria-label="Поиск в списке"
+          placeholder="Поиск в списке"
           @input="onType"
         />
         <span v-if="searching" v-tip="'Найдено в своём списке'" class="am-find__num">{{
@@ -410,7 +414,8 @@ onBeforeUnmount(() => {
         }}</span>
         <button
           v-if="searching"
-          v-tip="'Сбросить поиск'"
+          v-tip="'Очистить поиск'"
+          aria-label="Очистить поиск"
           class="am-find__wipe"
           type="button"
           @click="onClear"
@@ -485,13 +490,19 @@ onBeforeUnmount(() => {
     <div v-else-if="total === 0 && hidden === 0" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="tray" /></span>
       <span>Записей пока нет.</span>
-      <span>Добавьте аниме из поиска или перенесите список с AniList в настройках.</span>
+      <span>Добавьте аниме из поиска или импортируйте список.</span>
     </div>
 
     <div v-else-if="total === 0" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="tray" /></span>
-      <span>Все записи скрыты меткой 18+.</span>
-      <span>Показ взрослого включается в настройках, в разделе оформления.</span>
+      <span>Записи скрыты фильтром 18+</span>
+      <button
+        class="am-btn am-btn--soft"
+        type="button"
+        @click="navigate('settings', { id: 'adult' })"
+      >
+        Настройки 18+
+      </button>
     </div>
 
     <div v-else-if="searchBusy && rows.length === 0" class="am-empty">
@@ -501,8 +512,14 @@ onBeforeUnmount(() => {
     <div v-else-if="searching && rows.length === 0" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="magnifier" /></span>
       <template v-if="hidden > 0">
-        <span>Нашлось только скрытое меткой 18+.</span>
-        <span>Показ взрослого включается в настройках, в разделе оформления.</span>
+        <span>Результаты скрыты фильтром 18+</span>
+        <button
+          class="am-btn am-btn--soft"
+          type="button"
+          @click="navigate('settings', { id: 'adult' })"
+        >
+          Настройки 18+
+        </button>
       </template>
       <template v-else>
         <span>В своём списке ничего не нашлось.</span>
@@ -515,12 +532,17 @@ onBeforeUnmount(() => {
     <div v-else-if="rows.length === 0" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="tray" /></span>
       <template v-if="hidden > 0">
-        <span>Здесь всё скрыто меткой 18+.</span>
-        <span>Показ взрослого включается в настройках, в разделе оформления.</span>
+        <span>Записи скрыты фильтром 18+</span>
+        <button
+          class="am-btn am-btn--soft"
+          type="button"
+          @click="navigate('settings', { id: 'adult' })"
+        >
+          Настройки 18+
+        </button>
       </template>
       <template v-else>
         <span>В этой закладке записей нет.</span>
-        <span>Загляните в соседние закладки — или добавьте аниме из поиска.</span>
       </template>
     </div>
 
@@ -544,6 +566,7 @@ onBeforeUnmount(() => {
         :own="row.own"
         :done="row.done"
         :adult="row.adult"
+        :regulated="row.regulated"
         editable
         @open="open(row.mediaId)"
         @edit="openEdit(row)"
@@ -565,6 +588,7 @@ onBeforeUnmount(() => {
         :own="row.own"
         :done="row.done"
         :adult="row.adult"
+        :regulated="row.regulated"
         :art="view === 'wide'"
         editable
         @open="open(row.mediaId)"
@@ -575,7 +599,7 @@ onBeforeUnmount(() => {
     <!-- Метка конца списка живёт всегда: смотритель берёт её один раз при сборке. -->
     <div ref="tailMark" class="am-tail">
       <button v-if="hasMore" class="am-btn am-btn--soft" type="button" @click="showMore">
-        Показать ещё · осталось {{ restCount }}
+        Показать ещё
       </button>
     </div>
 

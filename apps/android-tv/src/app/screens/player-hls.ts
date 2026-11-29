@@ -3,6 +3,7 @@
 import Hls from 'hls.js'
 
 import { Logger } from '@/utils/logger'
+import { validateStreamUrl, streamHost } from '@/utils/stream-validation'
 
 /** Почему поток не пойдёт: `link` — срок подписи вышел (лечится новой ссылкой),
  * `net` — связь или движок: новый адрес не поможет. */
@@ -101,7 +102,7 @@ export function attachPlayback(video: HTMLVideoElement, hooks: PlaybackHooks): P
     }
 
     Logger('ERROR', `Плеер: тег остановил воспроизведение (код ${code})`)
-    hooks.onFatal('Поток оборвался. Проверьте сеть и нажмите «Переспросить».', 'net')
+    hooks.onFatal('Воспроизведение прервано. Проверьте подключение.', 'net')
   }
 
   /** Разбор отказа: сеть и звук лечатся на месте, остальное — наверх. */
@@ -134,7 +135,7 @@ export function attachPlayback(video: HTMLVideoElement, hooks: PlaybackHooks): P
 
     // Сеть своё отработала выше; остальное лечим новым адресом — самая частая причина.
     if (kind === Hls.ErrorTypes.NETWORK_ERROR) {
-      hooks.onFatal('Поток оборвался. Проверьте сеть и нажмите «Переспросить».', 'net')
+      hooks.onFatal('Воспроизведение прервано. Проверьте подключение.', 'net')
       return
     }
 
@@ -142,6 +143,15 @@ export function attachPlayback(video: HTMLVideoElement, hooks: PlaybackHooks): P
   }
 
   function open(url: string, startAt: number, andPlay = true): void {
+    const check = validateStreamUrl(url)
+    if (!check.valid) {
+      Logger('ERROR', `Адрес потока не прошёл проверку: ${check.reason}`, {
+        host: streamHost(url),
+      })
+      hooks.onFatal('Адрес потока не прошёл проверку безопасности.', 'link')
+      return
+    }
+
     want = startAt
     tries = 0
     go = andPlay

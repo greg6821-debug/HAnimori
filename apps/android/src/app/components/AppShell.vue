@@ -6,7 +6,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { pushBackStop, runBackStop } from '../back-stop'
 import { useScrollLock } from '../scroll-lock'
-import { currentRoute, goBack, navigate, navDirection } from '../router'
+import { buildHash, currentRoute, goBack, navigate, navDirection } from '../router'
 import { MENU, SCREEN_TITLES } from '../router/routes'
 import { updateOffer, updateOpen } from '../update'
 
@@ -122,16 +122,66 @@ function onBack(): void {
   goBack()
 }
 
-// Смена экрана всегда начинается с верха: позиция прошлого экрана не должна выезжать на новый.
-// Памяти позиций, как на ПК, на телефоне нет — там возврат на карточку уходит в плеер,
-// а из плеера назад человек возвращается к началу карточки, а не к её середине.
+/** Позиции экранов для возврата из карточки. Сама карточка всегда открывается сверху. */
+const scrollByRoute = new Map<string, number>()
+const browserScrollRestoration = window.history.scrollRestoration
+const SCROLL_TRIES = 20
+const SCROLL_STEP_MS = 60
+let scrollStop: (() => void) | null = null
+
+function restoreScroll(top: number): void {
+  let left = SCROLL_TRIES
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const stop = (): void => {
+    if (timer !== null) clearTimeout(timer)
+    timer = null
+    left = 0
+    scrollStop = null
+    window.removeEventListener('wheel', stop)
+    window.removeEventListener('touchmove', stop)
+    window.removeEventListener('keydown', stop)
+  }
+
+  const step = (): void => {
+    if (left <= 0) return
+    window.scrollTo({ left: 0, top, behavior: 'instant' })
+    if (Math.abs(window.scrollY - top) <= 2 || --left <= 0) {
+      stop()
+      return
+    }
+    timer = setTimeout(step, SCROLL_STEP_MS)
+  }
+
+  window.addEventListener('wheel', stop, { passive: true })
+  window.addEventListener('touchmove', stop, { passive: true })
+  window.addEventListener('keydown', stop)
+  scrollStop = stop
+  step()
+}
+
+// Сохраняем позицию до смены разметки: короткий экран уже мог бы обрезать scrollY.
+watch(currentRoute, (_, previous) => {
+  if (previous.name !== 'media' && scrollStop === null) {
+    scrollByRoute.set(buildHash(previous.name, previous.params), window.scrollY)
+  }
+  scrollStop?.()
+})
+
 watch(
-  active,
-  () => {
-    window.scrollTo(0, 0)
+  currentRoute,
+  (route) => {
+    const top =
+      route.name === 'media' ? 0 : (scrollByRoute.get(buildHash(route.name, route.params)) ?? 0)
+    if (top > 0) restoreScroll(top)
+    else window.scrollTo({ left: 0, top: 0, behavior: 'instant' })
   },
   { flush: 'post' },
 )
+
+onMounted(() => {
+  if (browserScrollRestoration !== undefined) window.history.scrollRestoration = 'manual'
+})
 
 function onReload(): void {
   window.location.reload()
@@ -148,6 +198,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  scrollStop?.()
+  if (browserScrollRestoration !== undefined)
+    window.history.scrollRestoration = browserScrollRestoration
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('touchstart', onEdgeStart)
   window.removeEventListener('touchend', onEdgeEnd)

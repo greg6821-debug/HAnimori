@@ -102,7 +102,11 @@ const stopPlayWatch = onPlayableChange(redraw)
 
 /** Сколько работ из набора видно после отбора 18+. */
 function shownCount(pool: readonly MediaBrief[]): number {
-  return keepAllowed(pool, (brief) => brief.isAdult).length
+  return keepAllowed(
+    pool,
+    (brief) => brief.isAdult,
+    (brief) => brief.tags,
+  ).length
 }
 
 /** Делит добытое на порцию показа и остаток. Считаются только видимые работы: норма
@@ -113,7 +117,12 @@ function splitBatch(pool: readonly MediaBrief[]): { take: MediaBrief[]; rest: Me
   let shown = 0
 
   for (const brief of pool) {
-    const visible = keepAllowed([brief], (item) => item.isAdult).length === 1
+    const visible =
+      keepAllowed(
+        [brief],
+        (item) => item.isAdult,
+        (item) => item.tags,
+      ).length === 1
 
     if (rest.length > 0 || (visible && shown >= WANT)) {
       rest.push(brief)
@@ -298,8 +307,16 @@ async function load(add = false): Promise<void> {
     spare = rest
     raw = [...raw, ...take]
 
-    hidden.value = hiddenCount(raw, (brief) => brief.isAdult)
-    briefs = keepAllowed(raw, (brief) => brief.isAdult)
+    hidden.value = hiddenCount(
+      raw,
+      (brief) => brief.isAdult,
+      (brief) => brief.tags,
+    )
+    briefs = keepAllowed(
+      raw,
+      (brief) => brief.isAdult,
+      (brief) => brief.tags,
+    )
     hasNext.value = sourceMore || spare.length > 0
     redraw()
     void loadMarks()
@@ -399,7 +416,6 @@ watch(studioId, () => {
       <div v-else-if="rows.length === 0 && !busy && trouble === ''" class="am-empty">
         <span class="am-empty__mark"><EmptyMark name="studio" /></span>
         <span>У студии пока ничего не числится.</span>
-        <span>Так и в AniList: добавить работы отсюда нельзя.</span>
       </div>
 
       <!-- Отметка показа на каждой плитке: только о попавших в окно спрашиваются источники видео. -->
@@ -419,6 +435,7 @@ watch(studioId, () => {
           :soon="row.soon"
           :play="row.play"
           :adult="row.adult"
+          :regulated="row.regulated"
           stack-tags
           @open="open(row.mediaId)"
         />
@@ -426,7 +443,7 @@ watch(studioId, () => {
 
       <div v-if="hasNext" class="am-more">
         <button class="am-btn am-btn--soft" type="button" :disabled="busy" @click="onMore">
-          {{ busy ? 'Грузим…' : 'Показать ещё' }}
+          {{ busy ? 'Загрузка…' : 'Показать ещё' }}
         </button>
       </div>
     </template>

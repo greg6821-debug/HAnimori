@@ -1,5 +1,6 @@
 // Главное окно приложения грузит СВОЮ сборку (dist/app), а не чужой сайт. Раньше рядом жил запасной вид: настоящий anilist.co со внедрённым бандлом скрипта во втором окне.
 
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_window_state::StateFlags;
@@ -30,8 +31,15 @@ mod updater;
 // Прокси для трафика окна. Без cfg сознательно: чтение настроек одинаково везде, разница в применении спрятана внутри модуля.
 mod proxy;
 
-// Секреты в хранилище: шифрация DPAPI для пропуска облака на Windows, прозрачный passthrough на прочих платформах.
+// Хранилище секретов (SecretStore): пропуски и пароль прокси шифром DPAPI. Окно их не видит.
 mod secrets;
+
+// Запросы окна к внешним API (IBridge.http): прокси с паролем собирает Rust, адрес сверяется со списком hosts.rs.
+mod hosts;
+mod net;
+
+// Облачная копия: пропуск Яндекс Диска читается и подставляется только здесь.
+mod cloud;
 
 /// Что запоминается между запусками. Не StateFlags::all(): сохранённый VISIBLE даёт запуск без единого окна, а из FULLSCREEN в окне без меню нечем выйти.
 fn window_state_flags() -> StateFlags {
@@ -61,17 +69,46 @@ fn animori_toggle_fullscreen(window: WebviewWindow) -> Result<bool, String> {
 
 /// Открывает адрес в браузере по умолчанию. В WebView2 target="_blank" и window.open() превращаются в запрос нового окна, и без обработчика он отбрасывается МОЛЧА.
 #[tauri::command]
-fn animori_open_external(app: AppHandle, url: String) -> Result<(), String> {
-    let trimmed = url.trim();
+async fn animori_open_external(
+    app: AppHandle,
+    window: WebviewWindow,
+    url: String,
+    confirm: Option<bool>,
+) -> Result<(), String> {
+    let (validated, needs_confirmation) =
+        net::prepare_external_url(&url, confirm.unwrap_or(false))?;
 
-    let lowered = trimmed.to_ascii_lowercase();
-    if !(lowered.starts_with("https://") || lowered.starts_with("http://")) {
-        return Err(format!("Схема адреса не разрешена: {trimmed}"));
+    if needs_confirmation {
+        static PENDING: tauri::async_runtime::Mutex<()> =
+            tauri::async_runtime::Mutex::const_new(());
+        let Ok(_guard) = PENDING.try_lock() else {
+            return Ok(());
+        };
+        let dialog = app
+            .dialog()
+            .message(validated.origin().ascii_serialization())
+            .title("Открыть сторонний сайт?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Открыть".to_string(),
+                "Отмена".to_string(),
+            ));
+        #[cfg(desktop)]
+        let dialog = dialog.parent(&window);
+        #[cfg(mobile)]
+        let _ = window;
+
+        let (send, mut answer) = tauri::async_runtime::channel(1);
+        dialog.show(move |accepted| {
+            let _ = send.try_send(accepted);
+        });
+        if answer.recv().await != Some(true) {
+            return Ok(());
+        }
     }
 
-    // None во втором аргументе — «браузер по умолчанию».
     app.opener()
-        .open_url(trimmed, None::<&str>)
+        .open_url(validated.as_str(), None::<&str>)
         .map_err(|e| e.to_string())
 }
 
@@ -155,9 +192,10 @@ fn animori_devtools(window: WebviewWindow) -> Result<(), String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
-        .manage(anilist::AniListClientState::default())
         .plugin(tauri_plugin_store::Builder::new().build())
-        .plugin(tauri_plugin_http::init())
+        // Шифр секретов. На Windows пустышка (DPAPI зовётся напрямую), на Android — Keystore.
+        .plugin(secrets::plugin("com.foulnike.animori"))
+        // Плагин HTTP окну больше не выдан: запросы окна идут командой net.rs, крейт нужен ради reqwest.
         // Плагин открывает адреса в системных приложениях и нужен только со стороны Rust: opener:allow-open-url, выданный окну, открыл бы что угодно любому коду в нём.
         .plugin(tauri_plugin_opener::init())
         // Память геометрии окон. Регистрация именно в цепочке Builder, а не в setup(): плагины оттуда поднимаются ДО setup, а окно создаётся внутри него.
@@ -182,6 +220,16 @@ pub fn run() {
             auth::animori_auth_status,
             auth::animori_auth_logout,
             anilist::animori_anilist_query,
+            net::animori_http_request,
+            cloud::animori_cloud_status,
+            cloud::animori_cloud_connect,
+            cloud::animori_cloud_delete,
+            cloud::animori_cloud_check,
+            cloud::animori_cloud_stat,
+            cloud::animori_cloud_save,
+            cloud::animori_cloud_restore,
+            cloud::animori_cloud_share,
+            cloud::animori_cloud_unshare,
             files::animori_file_read,
             files::animori_file_write,
             storage::animori_storage_read,
@@ -191,7 +239,9 @@ pub fn run() {
             export::animori_track_pick_dir,
             export::animori_track_write,
             proxy::animori_proxy_status,
-            proxy::animori_proxy_probe
+            proxy::animori_proxy_probe,
+            proxy::animori_proxy_password_status,
+            proxy::animori_proxy_password_set
         ])
         .setup(|app| {
             let log_level = if cfg!(debug_assertions) {
@@ -209,6 +259,9 @@ pub fn run() {
                     .targets([Target::new(TargetKind::LogDir { file_name: None })])
                     .build(),
             )?;
+
+            // Открытые секреты прежних сборок — в шифр сразу, в фоне.
+            secrets::spawn_migration(app.handle().clone());
 
             // движок читает аргументы один раз, на первом окне. Первым идёт свое окно, окно входа открывается позже и пользуется тем же окружением.
             proxy::apply_to_webview(app.handle());

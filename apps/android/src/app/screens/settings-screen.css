@@ -2,8 +2,7 @@
    и плеера. Подключается атрибутом src у style scoped; тот же файл берут CloudBox.vue
    и ProxyBox.vue. Правила для пульта (`.am-lite`) собраны в конце файла одним блоком. */
 
-/* Мозаика плит: шесть плит в три столбца. Прежде панели стояли колонками, и до нижней
-   обход пульта шёл пятнадцать шагов через все панели; теперь остановок шесть. */
+/* Мозаика разделов настроек. */
 .am-doors {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -42,6 +41,10 @@
     background-color var(--am-fast) var(--am-ease),
     border-color var(--am-fast) var(--am-ease),
     transform var(--am-fast) var(--am-ease);
+}
+
+.am-door[data-door='about'] {
+  grid-column: 1 / -1;
 }
 
 .am-door:hover:where(:not(.am-lite *)) {
@@ -150,6 +153,35 @@
   flex-wrap: wrap;
   gap: 10px;
   align-items: center;
+}
+
+.am-shiki-import {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.am-shiki-import__spin {
+  width: 1em;
+  height: 1em;
+  flex: none;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: am-shiki-import-spin 0.8s linear infinite;
+}
+
+@keyframes am-shiki-import-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .am-shiki-import__spin {
+    animation: none;
+  }
 }
 
 .am-field {
@@ -642,7 +674,7 @@ code {
    ПУЛЬТ. Окно телевизора 960×540, и смотрят с трёх метров: мишени крупнее. Знак и подпись
    плиты растут вместе с ней: ровное поле плиты мелочь читало бы хуже. */
 .am-lite .am-doors {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   /* Мозаика на линии рельса: его верх и низ стоят по 14px от кромки (.am-side, фикс),
      и плиты становятся на те же линии. Верх берёт своё поле вместо поля .am-view — той же
      формулой, что у padding-top в .am-view (см. AppShell). Низ отыгрывает у .am-view его
@@ -652,6 +684,10 @@ code {
   margin-top: calc(14px - clamp(16px, 1.6vw, 30px));
   height: calc(100vh - 28px);
   margin-bottom: calc(clamp(16px, 1.6vw, 30px) - 14px);
+}
+
+.am-lite .am-door[data-door='about'] {
+  grid-column: span 2;
 }
 
 .am-lite .am-door {
@@ -772,9 +808,7 @@ code {
   padding: 11px 0;
 }
 
-/* Телефон: экран настроек встаёт в кадр без прокрутки — страница держит высоту,
-   мозаика делит остаток на две колонки по три ряда. Режим слабой платформы
-   (три колонки на всю высоту) сменяется: правило той же специфике и позднее. */
+/* На телефоне семь плит занимают четыре ряда, последний — на всю ширину. */
 @media (max-width: 640px) {
   .am-set {
     display: flex;
@@ -785,12 +819,22 @@ code {
 
   .am-lite .am-doors {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(4, minmax(76px, 1fr));
     flex: 1 1 auto;
     width: 100%;
     height: auto;
     min-height: 0;
     margin: 0;
+  }
+
+  .am-lite .am-door {
+    gap: 6px;
+    padding-block: 9px;
+  }
+
+  .am-lite .am-door__mark {
+    width: 36px;
+    height: 36px;
   }
 }
 
@@ -979,11 +1023,6 @@ code {
   font-weight: 600;
 }
 
-.am-duo__note {
-  font-size: 11px;
-  color: var(--am-dim);
-}
-
 /* Подзаголовок внутри панели с волосяной линией до края. */
 .am-sub {
   display: flex;
@@ -1096,4 +1135,427 @@ code {
   .am-link {
     overflow-wrap: anywhere;
   }
+}
+
+.am-adult-control {
+  position: relative;
+  margin-top: 12px;
+  padding: 18px 14px 12px;
+  background: var(--am-fill-1);
+  border: 1px solid var(--am-line-soft);
+  border-radius: var(--am-r-l);
+}
+.am-adult-control__line {
+  position: absolute;
+  top: 27px;
+  left: 14%;
+  right: 14%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 2px;
+  background: var(--am-line-soft);
+}
+.am-adult-control__dot {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 12px;
+  height: 12px;
+  background: var(--am-fill-3);
+  border: 2px solid var(--am-line-soft);
+  border-radius: 50%;
+}
+.am-adult-control__dot--on {
+  background: var(--am-accent);
+  border-color: var(--am-accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--am-accent) 16%, transparent);
+}
+.am-adult-control__choices {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.am-adult-control__choice {
+  flex: 1;
+  padding: 26px 4px 4px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--am-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+.am-adult-control__choice--on {
+  color: var(--am-text);
+  font-weight: 700;
+}
+.am-adult-control__name {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--am-faint);
+  text-align: center;
+}
+.am-adult-note,
+.am-adult-options {
+  margin-top: 10px;
+  padding: 12px 14px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--am-dim);
+  background: var(--am-fill-1);
+  border: 1px solid var(--am-line-soft);
+  border-radius: var(--am-r-l);
+}
+.am-adult-note strong {
+  color: var(--am-text);
+}
+.am-adult-options {
+  display: grid;
+  gap: 10px;
+}
+.am-adult-range {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--am-dim);
+}
+.am-adult-range input[type='range'] {
+  width: 100%;
+  accent-color: var(--am-accent);
+}
+
+.am-adult-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  padding: 2px 8px;
+  margin-right: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  border-radius: 999px;
+}
+.am-adult-chip--red {
+  color: var(--am-on-art);
+  background: var(--am-bad);
+}
+.am-adult-chip--blue {
+  color: var(--am-on-art);
+  background: var(--am-accent);
+}
+.am-adult-options__title {
+  margin: 0;
+  font-weight: 700;
+  color: var(--am-text);
+}
+.am-adult-options__hint {
+  margin: 0;
+  color: var(--am-faint);
+}
+.am-adult-tag {
+  display: grid;
+  grid-template-columns: auto minmax(120px, 1fr) minmax(100px, 1.4fr) 42px;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px solid var(--am-line-soft);
+}
+.am-adult-tag__name {
+  font-size: 12px;
+  color: var(--am-text);
+}
+.am-adult-tag__range {
+  width: 100%;
+  accent-color: var(--am-accent);
+}
+.am-adult-tag output {
+  font-size: 12px;
+  text-align: right;
+  color: var(--am-dim);
+}
+
+/* Adult mode control: explicit action cards replace the old slider. */
+.am-adult-control {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+  padding: 8px;
+  background: var(--am-fill-1);
+  border: 1px solid var(--am-line-soft);
+  border-radius: var(--am-r-l);
+}
+.am-adult-mode {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  min-width: 0;
+  padding: 11px 10px;
+  font: inherit;
+  text-align: left;
+  color: var(--am-dim);
+  cursor: pointer;
+  background: var(--am-fill-2);
+  border: 1px solid var(--am-line-soft);
+  border-radius: var(--am-r-m);
+  transition:
+    border-color var(--am-fast) var(--am-ease),
+    background-color var(--am-fast) var(--am-ease),
+    transform var(--am-fast) var(--am-ease);
+}
+.am-adult-mode:hover,
+.am-adult-mode:focus-visible {
+  background: var(--am-hover);
+  border-color: color-mix(in srgb, var(--am-accent) 55%, transparent);
+  transform: translateY(-1px);
+}
+.am-adult-mode--active {
+  color: var(--am-text);
+  border-color: color-mix(in srgb, var(--am-accent) 75%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--am-accent) 14%, transparent);
+}
+.am-adult-mode > span:last-child {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.am-adult-mode strong {
+  font-size: 12px;
+}
+.am-adult-mode small {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: var(--am-faint);
+}
+.am-adult-mode__chip,
+.am-adult-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+  border-radius: 999px;
+}
+.am-adult-mode__chip--muted {
+  color: var(--am-dim);
+  background: var(--am-fill-3);
+  border: 1px solid var(--am-line-soft);
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+}
+.am-adult-mode__chip--blue,
+.am-adult-chip--blue {
+  color: var(--am-on-art);
+  background: var(--am-accent);
+}
+.am-adult-mode__chip--red,
+.am-adult-chip--red {
+  color: var(--am-on-art);
+  background: var(--am-bad);
+}
+.am-adult-note {
+  display: grid;
+  gap: 8px;
+}
+.am-adult-note p {
+  margin: 0;
+  line-height: 1.55;
+}
+.am-adult-note strong {
+  color: var(--am-text);
+}
+.am-adult-options {
+  max-height: 360px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.am-adult-options__title {
+  margin: 0;
+  color: var(--am-text);
+  font-weight: 700;
+}
+.am-adult-options__hint {
+  margin: 4px 0 8px;
+  color: var(--am-faint);
+}
+@media (max-width: 700px) {
+  .am-adult-control {
+    grid-template-columns: 1fr;
+  }
+  .am-adult-mode {
+    min-height: 52px;
+  }
+}
+
+/* Final adult control polish: explicit contrast and diagonal disabled chip. */
+.am-adult-mode__chip {
+  position: relative;
+  overflow: hidden;
+  color: #fff !important;
+  text-shadow: 0 1px 1px rgb(0 0 0 / 0.28);
+}
+.am-adult-mode__chip--muted {
+  color: #f8fafc !important;
+  background: #667085;
+  border-color: #98a2b3;
+  text-decoration: none;
+}
+.am-adult-mode__chip--muted::after {
+  position: absolute;
+  inset: -50% -12%;
+  content: '';
+  background: linear-gradient(135deg, transparent 47%, #f8fafc 48%, #f8fafc 53%, transparent 54%);
+  pointer-events: none;
+}
+.am-adult-mode__chip--blue {
+  color: #fff !important;
+  background: #2785f5;
+}
+.am-adult-mode__chip--red {
+  color: #fff !important;
+  background: #e94b58;
+}
+.am-adult-chip {
+  color: #fff !important;
+  text-shadow: 0 1px 1px rgb(0 0 0 / 0.28);
+}
+.am-adult-chip--blue {
+  background: #2785f5;
+}
+.am-adult-chip--red {
+  background: #e94b58;
+}
+
+.am-family {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  background: var(--am-fill-1);
+  border: 1px solid var(--am-line-soft);
+  border-radius: var(--am-r-l);
+}
+
+.am-family__btn {
+  min-height: 44px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--am-dim);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--am-r-m);
+}
+
+.am-family__btn:active,
+.am-family__btn:focus-visible {
+  color: var(--am-text);
+  background: var(--am-fill-2);
+}
+
+.am-family__btn--on {
+  color: var(--am-text);
+  background: var(--am-fill-3);
+  border-color: var(--am-line-soft);
+  box-shadow: var(--am-sh-1);
+}
+
+/* Mobile adult settings: keep the heading compact and make every threshold row
+   fit the sheet width without horizontal scrolling. */
+@media (max-width: 640px) {
+  .am-adult-control {
+    gap: 7px;
+    margin-top: 8px;
+    padding: 7px;
+  }
+
+  .am-adult-mode {
+    min-height: 50px;
+    gap: 10px;
+    padding: 10px 11px;
+  }
+
+  .am-adult-mode strong {
+    font-size: 14px;
+  }
+
+  .am-adult-mode small {
+    font-size: 11px;
+  }
+
+  .am-adult-note,
+  .am-adult-options {
+    margin-top: 8px;
+    padding: 11px 12px;
+    font-size: 12px;
+  }
+
+  .am-adult-options {
+    max-height: 310px;
+  }
+
+  .am-adult-options__hint {
+    line-height: 1.4;
+  }
+
+  .am-adult-tag {
+    /* Keep the range track independent from the translated tag name. The old
+       two-column auto layout made long names steal width from their slider. */
+    grid-template-columns: 20px minmax(0, 1fr) 46px;
+    grid-template-areas:
+      'check name name'
+      'range range output';
+    gap: 6px 8px;
+    padding: 10px 0;
+  }
+
+  .am-adult-tag input[type='checkbox'] {
+    grid-area: check;
+    justify-self: start;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+  }
+
+  .am-adult-tag__name {
+    grid-area: name;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 13px;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .am-adult-tag__range {
+    grid-area: range;
+    display: block;
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  .am-adult-tag output {
+    grid-area: output;
+    min-width: 42px;
+    font-size: 12px;
+  }
+}
+
+.am-cloud-icon {
+  min-width: 48px;
+  min-height: 48px;
+}
+
+.am-cloud-copy.am-copied {
+  color: var(--am-accent);
 }

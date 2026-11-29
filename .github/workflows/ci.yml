@@ -15,7 +15,11 @@ on:
   pull_request:
   push:
     branches:
-      - main
+      - '**'
+    tags:
+      - 'windows-v*'
+      - 'android-tv-v*'
+      - 'android-v*'
 
 # Проверки только читают: ни ветку, ни выпуск, ни настройки они не трогают.
 # Без блока токен прогона берётся шире нужного, и у задач остаются права на запись
@@ -65,8 +69,18 @@ jobs:
       - name: Синхронность конфигураций
         run: npm run sync:check
 
+      # Перечень компонентов совпадает с lock-файлами, лицензии всех пакетов выпусков — из
+      # [licenses].allow в deny.toml (GPL, AGPL, LGPL не проходят), тексты лицензий находятся.
+      # Генератор читает Cargo.lock через cargo metadata; cargo на ubuntu-latest есть.
+      - name: Лицензии и перечень компонентов
+        run: npm run third-party:check
+
       - name: Наборы ядра
         run: npm run test:core
+
+      # npm audit с порогом high: moderate и ниже не валят прогон.
+      - name: Аудит зависимостей npm
+        run: npm audit --audit-level=high
 
   # Настольное приложение: экранные наборы и граница ядра.
   #
@@ -230,10 +244,21 @@ jobs:
 
       - name: Запреты и лицензии
         working-directory: apps/${{ matrix.app }}/src-tauri
-        run: cargo deny check bans licenses sources
+        run: cargo deny check
 
-      # Уязвимости отдельно: свежий advisory виден, но общий прогон не роняет.
-      - name: Уязвимости
-        working-directory: apps/${{ matrix.app }}/src-tauri
-        run: cargo deny check advisories
-        continue-on-error: true
+  # Секреты в истории: официальный action gitleaks сканирует все коммиты, а найденные
+  # значения не попадают в журнал. Конфиг — .gitleaks.toml в корне.
+  secrets:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Исходный код
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Секреты в коммитах
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false

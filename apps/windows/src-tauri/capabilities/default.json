@@ -28,6 +28,18 @@
     "allow-animori-track-write",
     "allow-animori-proxy-status",
     "allow-animori-proxy-probe",
+    "allow-animori-proxy-password-status",
+    "allow-animori-proxy-password-set",
+    "allow-animori-http-request",
+    "allow-animori-cloud-status",
+    "allow-animori-cloud-connect",
+    "allow-animori-cloud-delete",
+    "allow-animori-cloud-check",
+    "allow-animori-cloud-stat",
+    "allow-animori-cloud-save",
+    "allow-animori-cloud-restore",
+    "allow-animori-cloud-share",
+    "allow-animori-cloud-unshare",
     {
       "identifier": "http:default",
       "allow": [

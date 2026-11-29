@@ -23,7 +23,7 @@ import { once } from './rate-limit'
 /**
  * Сколько плиток просит полка: показ держит 14, остальное — запас на «не интересно» (отмеченное уходит из полки).
  */
-const SHELF_PAGE = 30
+const SHELF_PAGE = 50
 
 /** Сколько советов просим у семени: после склейки повторов останется меньше. */
 const SEED_PAGE = 25
@@ -43,7 +43,7 @@ const FEED_SKIP_STATUS = 'NOT_YET_RELEASED'
 /**
  * Ключи склада; цифра — поколение формы: сменился состав полей — сменилась и она, прежние записи перестанут находиться.
  */
-const SHELF_PREFIX = 'SHELF2_'
+const SHELF_PREFIX = 'SHELF4_'
 const TAGS_KEY = 'TAGS1_all'
 const GENRE_PREFIX = 'GENRE1_'
 const RECS_PREFIX = 'RECS1_'
@@ -82,6 +82,10 @@ const BRIEF_FIELDS = `
       seasonYear
       averageScore
       isAdult
+      tags {
+        name
+        rank
+      }
       nextAiringEpisode {
         episode
         airingAt
@@ -95,6 +99,12 @@ const BRIEF_FIELDS = `
         large
         medium
         color
+      }
+      relations {
+        edges {
+          relationType
+          node { id }
+        }
       }`
 
 /** Те же поля фрагментом для пачек: три полки в одном запросе иначе повторили бы их трижды. */
@@ -211,9 +221,16 @@ interface BriefReply {
   seasonYear?: number | null
   averageScore?: number | null
   isAdult?: boolean | null
+  tags?: Array<{ name?: string | null; rank?: number | null } | null> | null
   nextAiringEpisode?: AiringReply | null
   title?: { romaji?: string | null; english?: string | null; native?: string | null } | null
   coverImage?: { large?: string | null; medium?: string | null; color?: string | null } | null
+  relations?: {
+    edges?: Array<{
+      relationType?: string | null
+      node?: { id?: number | null } | null
+    } | null> | null
+  } | null
 }
 
 /** Одна выборка страницы: и у полки, и у каждой доли пачки вид общий. */
@@ -350,6 +367,29 @@ function toBrief(item: BriefReply | null | undefined): MediaBrief | null {
   if (!item || typeof item.id !== 'number') return null
   if (item.type === 'MANGA') return null
 
+  const tags =
+    item.tags
+      ?.map((t) => {
+        if (!t || typeof t.name !== 'string' || typeof t.rank !== 'number') return null
+        return { name: t.name, rank: t.rank }
+      })
+      .filter((t): t is { name: string; rank: number } => t !== null) ?? null
+
+  // Relations are enough for a conservative franchise bucket. Unknown relations stay null,
+  // so a missing graph never hides an unrelated title.
+  const franchiseIds = (item.relations?.edges ?? [])
+    .filter(
+      (edge) =>
+        edge?.relationType === 'PREQUEL' ||
+        edge?.relationType === 'SEQUEL' ||
+        edge?.relationType === 'SIDE_STORY' ||
+        edge?.relationType === 'SPIN_OFF',
+    )
+    .map((edge) => edge?.node?.id)
+    .filter((id): id is number => typeof id === 'number' && id > 0)
+  const franchiseGraph = Array.from(new Set([item.id, ...franchiseIds]))
+  const franchiseKey = franchiseIds.length > 0 ? Math.min(...franchiseGraph) : null
+
   return {
     mediaId: item.id,
     malId: countOrNull(item.idMal),
@@ -362,6 +402,7 @@ function toBrief(item: BriefReply | null | undefined): MediaBrief | null {
     seasonYear: countOrNull(item.seasonYear),
     averageScore: countOrNull(item.averageScore),
     isAdult: item.isAdult === true,
+    tags: tags && tags.length > 0 ? tags : null,
     romaji: textOrNull(item.title?.romaji),
     english: textOrNull(item.title?.english),
     native: textOrNull(item.title?.native),
@@ -370,6 +411,8 @@ function toBrief(item: BriefReply | null | undefined): MediaBrief | null {
     airingEpisode: countOrNull(item.nextAiringEpisode?.episode),
     airingAt: countOrNull(item.nextAiringEpisode?.airingAt),
     ownEntry: null,
+    franchiseKey,
+    franchiseIds: franchiseGraph,
   }
 }
 
