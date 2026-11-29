@@ -15,13 +15,13 @@
     "withGlobalTauri": false,
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https://*.kodik-cdn.com https://*.solodcdn.com https://anilibria.top https://*.anilibria.top https://cache.libria.fun https://*.animethemes.moe; connect-src 'self' ipc: http://ipc.localhost blob: data: https://*.kodik-cdn.com https://*.solodcdn.com https://anilibria.top https://*.anilibria.top https://cache.libria.fun https://*.animethemes.moe; worker-src 'self' blob:; frame-src https://www.youtube.com https://www.dailymotion.com; object-src 'none'; base-uri 'self'; form-action 'none'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: http: https:; connect-src 'self' ipc: http://ipc.localhost blob: data: http: https:; worker-src 'self' blob:; frame-src https://www.youtube.com https://www.dailymotion.com; object-src 'none'; base-uri 'self'; form-action 'none'"
     }
   },
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/ greg6821-debug/HAnimori/releases/download/windows-latest/latest.json"
+        "https://github.com/greg6821-debug/HAnimori/releases/download/windows-latest/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdCQzdFOTJGMTk2RjNGQzAKUldUQVAyOFpMK25IZS9UNDRuYTA4bEgzR3Z6ZDJOblFWSjNDQ21HRVlQWWVmRVFJeW51TmZjcTcK",
       "windows": {

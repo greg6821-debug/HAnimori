@@ -24,8 +24,10 @@ import { peekRussianName, prefetchRussianNames } from '@/core/media-title'
 const LINKS_KEY = 'animori:hentasis-links'
 const BASES_KEY = 'animori:hentasis-bases'
 
-/** Домены по умолчанию: слот 1 — основной (автопоиск), слот 3 — пустой. */
-const DEFAULT_BASES = ['https://v6.hentasis.me', 'https://hentasis1.top', '']
+/** Домены по умолчанию: слот 1 — основной (автопоиск), слот 3 — пустой.
+ * Зеркала живут и умирают: прежний первый слот v6.hentasis.me уже отвечает 404,
+ * оттого здесь текущие рабочие домены — сохранённые у пользователя не трогаем. */
+const DEFAULT_BASES = ['https://hentasis1.top', 'https://v5.hentasis5.top', '']
 
 interface SavedLink {
   urls: (string | null)[]
@@ -128,25 +130,30 @@ interface NetReply {
 }
 
 async function fetchPage(page: string, init?: PageRequestInit): Promise<string> {
-  let referer = 'https://v6.hentasis.me/'
+  let referer = 'https://hentasis1.top/'
   try {
     referer = new URL(page).origin + '/'
   } catch {
     // оставить запасной
   }
 
+  const headers: Record<string, string> = {
+    Referer: referer,
+    'Accept-Language': 'ru,en;q=0.8',
+    'User-Agent':
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  }
+  // Форма поиска DLE разбирается только как urlencoded: без типа тела POST-вариант
+  // поиска уходит впустую — сайт отвечает страницей без результатов.
+  if (init?.body !== undefined) headers['Content-Type'] = 'application/x-www-form-urlencoded'
+
   const res = await invoke<NetReply>('animori_http_request', {
     request: {
       url: page,
       method: init?.method ?? 'GET',
-      headers: {
-        Referer: referer,
-        'Accept-Language': 'ru,en;q=0.8',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      },
+      headers,
       body: init?.body ?? null,
-      timeout_ms: 20_000,
+      timeoutMs: 20_000,
     },
   })
 
@@ -289,7 +296,6 @@ async function runSearch(): Promise<void> {
   }
 }
 
-/** Слот: ссылка на тайтл — открываем, домен — ищем по нему. */
 /** Слот: ссылка на тайтл — открываем, домен — ставим в слот и ищем по нему. */
 async function openSlot(slot: number): Promise<void> {
   const raw = (state.manualUrls[slot] ?? '').trim()
@@ -497,7 +503,7 @@ export const hentasis = {
   bindAnime,
   runSearch,
   openSlot,
-  searchDomain, // ← добавить
+  searchDomain,
   useCandidate,
   play,
   close,

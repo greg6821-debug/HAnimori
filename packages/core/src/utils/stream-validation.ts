@@ -2,10 +2,12 @@
 // ответов API (Kodik, Aniliberty), и их хост не зафиксирован в hosts.rs: плеер берёт
 // manifest и сегменты напрямую из webview, мимо Rust. Здесь — вторые ворота.
 //
-// Разрешён только https, без учётных данных, длина ограничена, хост в списке известных CDN.
+// Разрешён только https, без учётных данных, длина ограничена; хост — из списка
+// (форк: список открыт любому домену, как до слияния с upstream).
 
 /** Список разрешённых хостов потоков. Шаблоны вида https://host/path: `*.` в хосте —
- *  любой поддомен (не сам домен), `*` в конце — любой хвост пути. */
+ *  любой поддомен (не сам домен), `*` в конце — любой хвост пути, `**` на месте хоста —
+ *  любой хост (форк: домены Hentasis вводятся руками и меняются, как https://** до слияния). */
 const ALLOWED_STREAM_HOSTS: ReadonlyArray<string> = [
   'https://*.kodik-cdn.com/*',
   'https://*.solodcdn.com/*',
@@ -13,6 +15,9 @@ const ALLOWED_STREAM_HOSTS: ReadonlyArray<string> = [
   'https://*.anilibria.top/*',
   'https://cache.libria.fun/*',
   'https://*.animethemes.moe/*',
+  // Форк (18+, Hentasis): зеркала нумеруются и умирают, адреса раздачи плавают вместе
+  // с ними — перечислить нельзя, поэтому любой https-домен, как до слияния.
+  'https://**/*',
 ]
 
 /** Максимальная длина URL потока. Подписанные адреса Kodik длинные, но не настолько. */
@@ -33,16 +38,20 @@ function matchesPattern(pattern: string, url: URL): boolean {
   const pPath = slashAt >= 0 ? rest.slice(slashAt) : '/'
 
   const host = url.hostname
-  const hostOk = pHost.startsWith('*.')
-    ? (() => {
-        const suffix = pHost.slice(2) // kodik-cdn.com (без *.)
-        return (
-          host.length > suffix.length + 1 &&
-          host.endsWith(suffix) &&
-          host[host.length - suffix.length - 1] === '.'
-        )
-      })()
-    : host === pHost
+  // `**` — любой хост (поза форка до слияния); `*.` — любой поддомен, не сам домен.
+  const hostOk =
+    pHost === '**'
+      ? true
+      : pHost.startsWith('*.')
+        ? (() => {
+            const suffix = pHost.slice(2) // kodik-cdn.com (без *.)
+            return (
+              host.length > suffix.length + 1 &&
+              host.endsWith(suffix) &&
+              host[host.length - suffix.length - 1] === '.'
+            )
+          })()
+        : host === pHost
 
   if (!hostOk) return false
 

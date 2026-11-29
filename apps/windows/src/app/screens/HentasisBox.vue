@@ -82,7 +82,7 @@ const groups = computed<FileGroup[]>(() => {
         spellcheck="false"
         autocomplete="off"
         :placeholder="
-          n === 1 ? 'https://v6.hentasis.me или ссылка на тайтл' : `слот ${n}: домен или ссылка`
+          n === 1 ? 'https://hentasis1.top или ссылка на тайтл' : `слот ${n}: домен или ссылка`
         "
         :aria-label="`Ссылка или домен ${n}`"
         @keydown.stop
@@ -114,7 +114,11 @@ const groups = computed<FileGroup[]>(() => {
           spellcheck="false"
           autocomplete="off"
           :placeholder="
-            n === 1 ? 'https://v6.hentasis.me' : n === 2 ? 'https://hentasis1.top' : 'третий домен'
+            n === 1
+              ? 'https://hentasis1.top'
+              : n === 2
+                ? 'https://v5.hentasis5.top'
+                : 'третий домен'
           "
           :aria-label="`Домен поиска ${n}`"
           @keydown.stop

@@ -64,6 +64,8 @@ pub struct NetReply {
 
 /// Совпадает ли путь с шаблоном вида https://host/path* (тот же вид, что был в capabilities).
 /// `*.` в начале хоста — любой поддомен, но не сам домен; `*` в конце пути — любой хвост.
+/// `**` на месте хоста — любой хост: поза форка до слияния, когда в правах плагина HTTP
+/// стояло `https://**` (домены Hentasis вводятся руками и меняются, перечислить их нельзя).
 fn matches_pattern(pattern: &str, host: &str, path: &str) -> bool {
     let Some(rest) = pattern.strip_prefix("https://") else {
         return false;
@@ -73,13 +75,17 @@ fn matches_pattern(pattern: &str, host: &str, path: &str) -> bool {
         None => (rest, "/"),
     };
 
-    let host_ok = match p_host.strip_prefix("*.") {
-        Some(suffix) => {
-            host.len() > suffix.len() + 1
-                && host.ends_with(suffix)
-                && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+    let host_ok = if p_host == "**" {
+        true
+    } else {
+        match p_host.strip_prefix("*.") {
+            Some(suffix) => {
+                host.len() > suffix.len() + 1
+                    && host.ends_with(suffix)
+                    && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+            }
+            None => host == p_host,
         }
-        None => host == p_host,
     };
     if !host_ok {
         return false;
@@ -526,6 +532,33 @@ mod tests {
     fn unknown_host_is_rejected() {
         assert!(!ok("https://example.com/"));
         assert!(!ok("https://127.0.0.1/"));
+    }
+
+    /// Форк: шаблон «любой домен» (https://**/*) — как до слияния в правах плагина HTTP.
+    /// Любой https-хост на стандартном порту, но не любой адрес: схема, порт и учётные
+    /// данные по-прежнему проверяются в allowed().
+    #[test]
+    fn catch_all_pattern_allows_any_https_host() {
+        let list = ["https://**/*"];
+        let check = |url: &str| allowed(&Url::parse(url).unwrap(), &list);
+
+        for url in [
+            "https://hentasis1.top/index.php",
+            "https://v5.hentasis5.top/",
+            "https://svt05.hentasis9.top/x.m3u8",
+            "https://example.net/anything/deep/path",
+            "https://a.b.c.example.io/x",
+        ] {
+            assert!(check(url), "{url}");
+        }
+        for url in [
+            "http://example.net/",
+            "https://example.net:8443/",
+            "https://user:pass@example.net/",
+            "ftp://example.net/",
+        ] {
+            assert!(!check(url), "{url}");
+        }
     }
 
     #[test]
