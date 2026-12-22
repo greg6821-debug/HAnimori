@@ -100,22 +100,11 @@ pub async fn animori_install_update(
             },
         )
         .await
-    {
-        log::error!("Установка обновления {version} не удалась: {err}");
-        app.dialog()
-            .message(format!(
-                "Не удалось установить версию {version}.\n\n{err}\n\nСкачайте установщик вручную со страницы релизов на GitHub."
-            ))
-            .title("Обновление HAniMori")
-            .kind(MessageDialogKind::Error)
-            .blocking_show();
-        return;
-    }
         .map_err(|error| {
             log::error!("Установка обновления {version} не удалась: {error}");
             error.to_string()
         })?;
 
     log::info!("Версия {version} установлена, перезапуск");
-    app.restart();
+    app.restart()
 }
