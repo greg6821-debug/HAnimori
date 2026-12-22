@@ -26,12 +26,9 @@ describe('validateStreamUrl', () => {
     })
   })
 
-  it.each(['http://cache.libria.fun', 'https://other.libria.fun'])(
-    'rejects %s for AniLiberty streams',
-    (origin) => {
-      expect(validateStreamUrl(`${origin}/stream.m3u8`).valid).toBe(false)
-    },
-  )
+  it('rejects http for AniLiberty streams', () => {
+    expect(validateStreamUrl('http://cache.libria.fun/stream.m3u8').valid).toBe(false)
+  })
 
   it('accepts animethemes subdomain', () => {
     expect(validateStreamUrl('https://v.animethemes.moe/Anime-OP1.webm').valid).toBe(true)
@@ -43,10 +40,24 @@ describe('validateStreamUrl', () => {
     expect(result.reason).toContain('https')
   })
 
-  it('rejects unknown host', () => {
-    const result = validateStreamUrl('https://evil.example/steal.m3u8')
-    expect(result.valid).toBe(false)
-    expect(result.reason).toContain('не в списке')
+  it('accepts any https host (fork pose: https://** before the merge)', () => {
+    for (const url of [
+      'https://example.net/stream.m3u8',
+      'https://deep.sub.example.io/video.mp4',
+      'https://some-new-mirror.xyz/files/ep01.mp4',
+    ]) {
+      expect(validateStreamUrl(url)).toEqual({ valid: true })
+    }
+  })
+
+  it('any host but not any URL: scheme, port and userinfo still rejected', () => {
+    for (const url of [
+      'http://example.net/stream.m3u8',
+      'https://example.net:8443/stream.m3u8',
+      'https://user:pass@example.net/stream.m3u8',
+    ]) {
+      expect(validateStreamUrl(url).valid).toBe(false)
+    }
   })
 
   it('rejects userinfo', () => {
@@ -90,8 +101,21 @@ describe('validateStreamUrl', () => {
     expect(result.reason).toContain('Управляющие символы')
   })
 
-  it('rejects bare domain without subdomain when wildcard requires one', () => {
-    expect(validateStreamUrl('https://kodik-cdn.com/stream.m3u8').valid).toBe(false)
+  it('accepts hentasis mirrors and their CDN subdomains', () => {
+    for (const url of [
+      'https://hentasis.me/hentasis2025/01.mp4',
+      'https://v6.hentasis.me/videos/01.m3u8',
+      'https://hentasis.top/hentasis2025/043/a.mp4',
+      'https://s42.hentasis.top/hentasis2025/043/a.mp4',
+      'https://hentasis1.top/hentasis2025/052/b.mp4',
+      'https://svt05.hentasis1.top/hentasis2025/052/b.mp4',
+      'https://v5.hentasis5.top/hentasis2025/051/c.mp4',
+      'https://s5.hentasis.top/hentasis2025/051/c.mp4',
+      'https://zapt.hentasis1.top/hentai/062/d.mp4',
+      'https://hentasis7.top/hentasis2025/07/e.mp4',
+    ]) {
+      expect(validateStreamUrl(url)).toEqual({ valid: true })
+    }
   })
 })
 
