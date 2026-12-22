@@ -22,7 +22,8 @@ import { kodikLimiter } from './rate-limit'
 /** Kodik client key foulnike. */
 const KODIK_PUBLIC_CLIENT_KEY = '16f20d024a6fa20700b389c44d9ab159'
 
-const SEARCH_BASE = 'https://kodik-api.com'
+const SEARCH_BASE = 'https://v1.kod-api.com'
+const BACKUP_BASE = 'https://kodik-api.com'
 const PLAYER_BASE = 'https://kodikplayer.com'
 
 /** Имя источника для учёта доступности: net-health про адреса не знает. */
@@ -43,8 +44,9 @@ const RATE_PAUSE_MS = 1500
 /** Сколько выборка озвучек в памяти: за одно открытие её спросят трижды. */
 const VOICES_MEMORY_MS = 600000
 
-/** Ключ склада озвучек. Версия в имени: смена формы записи делает прежние негодными. */
+/** Формат записи обновляется на месте, чтобы при сбое сети сохранить старые адреса серий. */
 const CACHE_PREFIX = 'KODIK1_'
+const VOICES_FORMAT = 2
 
 /**
  * Потолок записи склада в строках серий: у долгоиграющих бывает 1000 серий в 5 озвучках — запись весит больше,
@@ -71,6 +73,7 @@ const CYRILLIC = /[А-Яа-яЁё]/
 interface KodikEpisodeData {
   link?: string | null
   title?: string | null
+  screenshots?: unknown
 }
 
 type KodikEpisodeValue = string | KodikEpisodeData | null
@@ -106,6 +109,7 @@ interface KodikResult {
   translation?: KodikTranslation | null
   episodes_count?: number | null
   seasons?: Record<string, KodikSeason | null> | null
+  screenshots?: unknown
   material_data?: KodikMaterialData | null
 }
 
@@ -129,6 +133,7 @@ interface KodikEpisodeRow {
   number: number
   link: string
   title?: string
+  preview?: string
 }
 
 /** Озвучка после разбора: у службы она и есть отдельная запись поиска. */
@@ -160,6 +165,7 @@ interface KodikFound {
 
 /** Что лежит на складе: только озвучки с адресами серий, без сводки и описания. */
 interface KodikVoicesRecord {
+  format?: number
   voices: KodikVoiceRow[]
   /** Тайтл ещё выходит: состав серий прирастает, и срок записи короче. */
   airing: boolean
@@ -183,6 +189,14 @@ function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
+function isSearchPage(text: string): boolean {
+  try {
+    return Array.isArray(JSON.parse(text)?.results)
+  } catch {
+    return false
+  }
+}
+
 /** Общая отправка: никогда не отклоняется (любая неудача — null и журнал); коды вне 2xx разбираем сами. */
 async function send(
   options: { method: 'GET' | 'POST'; url: string; headers?: Record<string, string>; body?: string },
@@ -191,17 +205,31 @@ async function send(
   let res: HttpResponse
   // Замер идёт вместе с ожиданием слота: важно, сколько ждал экран.
   const startedAt = Date.now()
-  try {
+  async function attempt(url: string) {
     await kodikLimiter.acquireSlot()
-
-    res = await Bridge.http.request({
+    return Bridge.http.request({
       method: options.method,
-      url: options.url,
+      url,
       headers: options.headers,
       body: options.body,
       timeoutMs: REQUEST_TIMEOUT_MS,
       credentials: 'omit',
     })
+  }
+  try {
+    // Резерв только для поиска, включая продолжение выдачи. Не повторяем POST плеера.
+    if (options.url.startsWith(SEARCH_BASE + '/search?')) {
+      const primary = await attempt(options.url).catch(() => null)
+      res =
+        !primary ||
+        primary.status >= 500 ||
+        primary.status === 404 ||
+        primary.status === 408 ||
+        (primary.status === 200 && !isSearchPage(primary.text))
+          ? await attempt(BACKUP_BASE + options.url.slice(SEARCH_BASE.length))
+          : primary
+      if (res.status === 200 && !isSearchPage(res.text)) return null
+    } else res = await attempt(options.url)
   } catch (e) {
     // Сюда приходит только транспортный сбой, таймаут или отмена.
     Logger('ERROR', `Kodik: сеть не дала ответ (${note})`, e)
@@ -319,7 +347,7 @@ function voicesKey(shikimoriId: number): string {
  * Озвучки со склада. Пустая запись считается отсутствием: пустоту мы туда не
  * пишем, а значит она пришла из чужой версии формата.
  */
-async function readVoices(shikimoriId: number): Promise<KodikVoiceRow[] | null> {
+async function readVoices(shikimoriId: number): Promise<KodikVoicesRecord | null> {
   const key = voicesKey(shikimoriId)
 
   try {
@@ -332,7 +360,7 @@ async function readVoices(shikimoriId: number): Promise<KodikVoiceRow[] | null> 
     const life = found.data.airing === false ? LIFE_VOICES_FINISHED : LIFE_VOICES_AIRING
     if (!isFresh(key, found.ts, life)) return null
 
-    return rows
+    return found.data
   } catch (e) {
     // Склад — удобство, а не условие работы: без него просто спросим службу.
     Logger('WARN', `Kodik: склад не отдал озвучки ${shikimoriId}`, e)
@@ -355,7 +383,7 @@ function writeVoices(shikimoriId: number, found: KodikFound): void {
 
   void dbSet('mediaCache', {
     key: voicesKey(shikimoriId),
-    data: { voices: found.voices, airing: looksAiring(found.material) },
+    data: { format: VOICES_FORMAT, voices: found.voices, airing: looksAiring(found.material) },
     ts: Date.now(),
   }).catch((e: unknown) => {
     Logger('WARN', `Kodik: склад не принял озвучки ${shikimoriId}`, e)
@@ -536,6 +564,28 @@ function toTracks(links: Record<string, FtorLink[] | null> | null | undefined): 
     .sort((a, b) => b.height - a.height)
 }
 
+function episodePreview(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return
+
+  const cdn = 'https://i.kodikres.com'
+  for (const raw of value) {
+    if (typeof raw !== 'string') continue
+    try {
+      const url = new URL(raw.trim().replace(/^http:/i, 'https:'), cdn)
+      if (
+        url.origin === cdn &&
+        !url.username &&
+        !url.password &&
+        url.pathname.startsWith('/screenshots/')
+      ) {
+        return url.href
+      }
+    } catch {
+      // Пробуем следующий кадр из ответа.
+    }
+  }
+}
+
 /** Серии одной записи поиска: сезоны по порядку, фильм — одной серией. */
 function episodesOf(item: KodikResult): KodikEpisodeRow[] {
   const rows: KodikEpisodeRow[] = []
@@ -551,13 +601,14 @@ function episodesOf(item: KodikResult): KodikEpisodeRow[] {
       if (!Number.isFinite(number) || link === '') continue
       if (rows.some((row) => row.number === number)) continue
 
-      rows.push({ number, link, ...(title ? { title } : {}) })
+      const preview = typeof value === 'string' ? undefined : episodePreview(value?.screenshots)
+      rows.push({ number, link, ...(title ? { title } : {}), preview })
     }
   }
 
   // Фильм сезонов не имеет вовсе: его адрес лежит в самой записи.
   if (rows.length === 0 && typeof item.link === 'string' && item.link !== '') {
-    rows.push({ number: 1, link: item.link })
+    rows.push({ number: 1, link: item.link, preview: episodePreview(item.screenshots) })
   }
 
   return rows.sort((a, b) => a.number - b.number)
@@ -651,19 +702,18 @@ async function loadVoices(shikimoriId: number): Promise<KodikVoiceRow[]> {
   if (known && Date.now() - known.at < VOICES_MEMORY_MS) return known.found.voices
 
   const stored = await readVoices(shikimoriId)
-  if (stored !== null) {
-    // В память складская запись ложится с пометкой «сводки нет»: иначе
-    // kodikMaterial счёл бы её ответом службы и вернул бы пустое имя.
-    foundMemory.set(shikimoriId, {
-      at: Date.now(),
-      found: { voices: stored, material: null, ok: true },
-      full: false,
-    })
-    return stored
+  if (stored === null || stored.format !== VOICES_FORMAT) {
+    const found = await loadFound(shikimoriId)
+    if (found.ok || stored === null) return found.voices
   }
 
-  const found = await loadFound(shikimoriId)
-  return found.voices
+  // В памяти помечаем, что сводки нет: kodikMaterial должен прочитать живой ответ.
+  foundMemory.set(shikimoriId, {
+    at: Date.now(),
+    found: { voices: stored.voices, material: null, ok: true },
+    full: false,
+  })
+  return stored.voices
 }
 
 /**
@@ -694,7 +744,19 @@ async function askOne(id: number): Promise<KodikSeen | null> {
       if (Number(item.shikimori_id) === id) found = true
     }
 
-    url = typeof body.next_page === 'string' ? body.next_page : ''
+    if (!body.next_page) return { found, complete: true }
+    try {
+      const next = new URL(body.next_page)
+      if (
+        ![SEARCH_BASE, BACKUP_BASE].includes(next.origin) ||
+        next.pathname !== '/search' ||
+        !next.search
+      )
+        return { found, complete: false }
+      url = SEARCH_BASE + next.pathname + next.search
+    } catch {
+      return { found, complete: false }
+    }
   }
 
   // Осталась непрочитанная страница: найденному верим, ненайденному — нет.
@@ -846,6 +908,7 @@ export const kodikSource: VideoSource = {
     return (row?.episodes ?? []).map((episode) => ({
       number: episode.number,
       ...(episode.title ? { title: episode.title } : {}),
+      ...(episode.preview ? { preview: episode.preview } : {}),
     }))
   },
 

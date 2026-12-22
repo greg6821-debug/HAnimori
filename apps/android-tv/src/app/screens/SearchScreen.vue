@@ -14,6 +14,7 @@ import { Logger } from '@/utils/logger'
 
 import EmptyMark from '../components/EmptyMark.vue'
 import { searchWord } from '../search-keep'
+import TileMark from '../../../../../packages/discovery/shelves/TileMark.vue'
 import MediaTile from '../components/MediaTile.vue'
 import { navigate } from '../router'
 import { toPlayAsk, toTileRow, type TileRow } from '../tile-row'
@@ -234,7 +235,7 @@ async function search(add = false, force = false): Promise<void> {
     if (found === null) {
       // Отказ не считается заданным вопросом: иначе повтор того же слова упирался бы в защиту от повтора.
       lastAsked = ''
-      trouble.value = 'Каталог не ответил. Попробуйте ещё раз через минуту.'
+      trouble.value = 'Каталог не ответил. Запрос можно повторить через минуту.'
       return
     }
 
@@ -327,8 +328,9 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="am-page">
+    <h1 class="am-h2">Поиск</h1>
     <label class="am-hunt">
-      <span class="am-hunt__mark" aria-hidden="true">⌕</span>
+      <span class="am-hunt__mark" aria-hidden="true"><TileMark name="search" /></span>
       <input
         v-model="word"
         class="am-hunt__field"
@@ -354,18 +356,18 @@ onBeforeUnmount(() => {
 
     <div v-else-if="asked === ''" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="magnifier" /></span>
-      <span>Начните вводить название.</span>
+      <span>Начните вводить название</span>
     </div>
 
     <div v-else-if="short" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="keyboard" /></span>
-      <span>Введите от {{ MIN_WORD_LEN }} символов или нажмите Enter для поиска.</span>
+      <span>Автопоиск начинается от {{ MIN_WORD_LEN }} символов. Enter запускает поиск сразу.</span>
     </div>
 
     <div v-else-if="rows.length === 0 && !busy" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="magnifier" /></span>
       <span>Ничего не нашлось.</span>
-      <span>Попробуйте другое слово.</span>
+      <span>Можно поискать по другому слову.</span>
     </div>
 
     <!-- v-seen сообщает о первом показе плитки: только о показанных спрашиваются источники видео (app/see-tile.ts). -->
@@ -379,14 +381,16 @@ onBeforeUnmount(() => {
         :cover="row.cover"
         :color="row.color"
         :score="row.score"
-        :mark="row.mark"
+        :ongoing="row.ongoing"
+        :list-status="row.listStatus"
         :own="row.own"
         :done="row.done"
         :soon="row.soon"
         :play="row.play"
         :adult="row.adult"
         :regulated="row.regulated"
-        stack-tags
+        :repeat="row.repeat"
+        :note="row.note"
         @open="open(row.mediaId)"
       />
     </ul>

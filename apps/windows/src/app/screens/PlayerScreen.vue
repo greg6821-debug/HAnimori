@@ -8,15 +8,29 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  shallowReactive,
+  shallowRef,
   watch,
   type FunctionalComponent,
 } from 'vue'
 
+import {
+  exactEpisodePreview,
+  fetchEpisodePreviews,
+  type EpisodePreviews,
+} from '@/api/episode-previews'
 import { Logger } from '@/utils/logger'
+
 import HentasisBox from './HentasisBox.vue'
 import HentasisStage from './HentasisStage.vue'
 import { hentasis } from './hentasis-store'
 import EmptyMark from '../components/EmptyMark.vue'
+import PickBox from '../components/PickBox.vue'
+import PlayerUpscale from '../../../../../packages/player-upscale/src/PlayerUpscale.vue'
+import {
+  qualityLabel,
+  usePlayerQuality,
+} from '../../../../../packages/player-upscale/src/use-player-quality'
 import { currentRoute, navigate } from '../router'
 import HentasisOthers from './HentasisOthers.vue'
 import { attachCast, type Cast, type CastState } from './player-cast'
@@ -42,10 +56,11 @@ import {
 import {
   finishSpot,
   flushWatchKeep,
-  forgetSpot,
+  peekHistory,
   peekShare,
   peekSpot,
   rememberSpot,
+  restartSpot,
   splitSpot,
   spotKey,
   whenWatchReady,
@@ -124,6 +139,7 @@ const RENEW_TRIES = 3
 
 const videoEl = ref<HTMLVideoElement | null>(null)
 const rootEl = ref<HTMLElement | null>(null)
+const episodeListEl = ref<HTMLElement | null>(null)
 
 /** Где мы сейчас по времени: число меняется раз в секунду, не чаще. */
 const at = ref(0)
@@ -231,12 +247,7 @@ function hxStep(delta: number): void {
   if (addr !== null) pickHxEpisode(addr.group, addr.number - 1 + delta)
 }
 
-/** Кодик-озвучка из списка: открытый Hentasis аккуратно закрываем. */
-function pickKodikVoice(key: string): void {
-  if (hentasis.state.open) hentasis.close()
-  pickVoice(key)
-}
-
+/** «Следующая серия»: в открытом Hentasis шагаем по его файлам, вне — по kodik-полке. */
 function doNext(): void {
   if (hentasis.state.open) {
     hxStep(1)
@@ -255,9 +266,8 @@ const {
   episodes,
   episode,
   stream,
-  qualities,
+  height,
   current,
-  sourceLabel,
   hasNext,
   load,
   pickVoice,
@@ -268,6 +278,9 @@ const {
   renew,
   openCard,
 } = usePlayer(mediaId)
+
+const { qualityOptions, qualityNow, upscale, upscaleEngine, pickQuality, upscaleFailed } =
+  usePlayerQuality(height, stream, pickHeight)
 
 /** Связь с hls.js живёт всю жизнь экрана: буферы тяжёлые. */
 let playback: Playback | null = null
@@ -383,17 +396,64 @@ let meant = false
 /** Полный экран окна: мост умеет только переключать, поэтому помним сами. */
 let windowWide = false
 
-const voiceLabel = computed<string>(
-  () => voices.value.find((v) => v.key === voiceKey.value)?.label ?? '',
+const subLine = computed(() => (current.value === null ? '' : episodeLabel(current.value)))
+
+const failedPreviews = shallowReactive(new Set<string>())
+const anilistPreviews = shallowRef<EpisodePreviews>()
+const completedEpisodes = shallowRef(new Set<number>())
+let requestedPreviewsFor = 0
+
+const missingPreviewMediaId = computed(() =>
+  episodes.value.some((item) => !item.preview || failedPreviews.has(item.preview))
+    ? mediaId.value
+    : 0,
 )
 
-/** Подзаголовок: источник, озвучка и серия одной строкой. */
-const subLine = computed<string>(() => {
-  const parts = [sourceLabel.value, voiceLabel.value]
-  const ep = current.value
-  if (ep !== null) parts.push(episodeLabel(ep))
-  return parts.filter((p) => p !== '').join(' · ')
+const queue = computed(() => {
+  const media = anilistPreviews.value?.id === mediaId.value ? anilistPreviews.value : undefined
+  return episodes.value.map((item) => ({
+    ...item,
+    still:
+      [item.preview, exactEpisodePreview(media, item.number)].find(
+        (url) => url && !failedPreviews.has(url),
+      ) ?? null,
+  }))
 })
+
+function markPreviewFailed(url: string | null): void {
+  if (url !== null) failedPreviews.add(url)
+}
+
+function syncCompletedEpisodes(): void {
+  const watched = peekHistory().filter(
+    (row) =>
+      row.mediaId === mediaId.value &&
+      row.voiceKey === voiceKey.value &&
+      row.full > 0 &&
+      row.at >= row.full,
+  )
+  completedEpisodes.value = new Set(watched.map((row) => row.episode))
+}
+
+const voiceOptions = computed(() =>
+  voices.value.map((voice) => ({
+    key: voice.key,
+    title: voice.label,
+    detail: [
+      voice.label === voice.sourceLabel ? '' : voice.sourceLabel,
+      voice.episodes > 0 ? `Серий: ${voice.episodes}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · '),
+  })),
+)
+
+/** Кодик-озвучка из списка: открытый Hentasis аккуратно закрываем. */
+function onVoiceChange(key: string): void {
+  if (hentasis.state.open) hentasis.close()
+  pickVoice(key)
+  wake()
+}
 
 const coverStyle = computed<{ backgroundImage: string }>(() => ({
   backgroundImage: cover.value === null ? 'none' : `url("${cover.value}")`,
@@ -405,6 +465,7 @@ const veil = computed<boolean>(() => {
   if (hxTouched.value) return false
   return busy.value || trouble.value !== '' || stream.value === null
 })
+
 /** Тайтл, где человек уже смотрел/выбирал Hentasis: его kodik-ошибки — не заслонка. */
 const hxTouched = computed<boolean>(
   () =>
@@ -412,6 +473,7 @@ const hxTouched = computed<boolean>(
     hentasis.state.picked >= 0 ||
     hentasis.state.matchedUrls.some((u) => u !== ''),
 )
+
 /** Что написано на заслонке: случаев без ссылки три, и путать их нельзя — при смене озвучки
  * серия выбрана и ждёт ссылки, а «Серия не выбрана» читалось как сброс выбора. */
 const veilWord = computed<string>(() => {
@@ -429,11 +491,6 @@ const veilSpin = computed<boolean>(
 
 /** Колесо посреди кадра: буфер не поспевает или мы молча меняем адрес — для человека это одно. */
 const waiting = computed<boolean>(() => stalled.value || renewOn.value)
-
-/** Подпись кнопки качества: то, что играет сейчас. */
-const qualityNow = computed<string>(
-  () => qualities.value.find((quality) => quality.on)?.label ?? 'Качество',
-)
 
 /** Подпись кнопки трансляции: обещать «на устройство» без устройства нельзя,
  * пока приёмник не нашёлся, кнопка честно говорит про экран. */
@@ -483,7 +540,9 @@ const volumeShare = computed<number>(() => (muted.value ? 0 : volume.value * 100
 
 /** Доля просмотренного у серии в полке: метки лежат обычным объектом, полоска обновляется с часами. */
 function seenShare(number: number): number {
-  return Math.round(peekShare(spotKey(mediaId.value, voiceKey.value, number)) * 100)
+  const saved = peekShare(spotKey(mediaId.value, voiceKey.value, number)) * 100
+  const progress = number === episode.value && total.value > 0 ? shareAt.value : saved
+  return Math.round(progress) || (completedEpisodes.value.has(number) ? 100 : 0)
 }
 
 /** Громкость и звук ставим на тег сами: своя панель — свой источник правды. */
@@ -544,12 +603,6 @@ function clockText(seconds: number): string {
 /** Время под указателем на полосе: подпись всплывает над ним. */
 const hoverText = computed<string>(() => clockText((hoverShare.value / 100) * total.value))
 
-/** Длительность серии короткой строкой; неизвестная не выдумывается. */
-function timeText(seconds: number | undefined): string {
-  if (seconds === undefined || seconds <= 0) return ''
-  return `${Math.round(seconds / 60)} мин`
-}
-
 /** Плашка «продолжили с…»: живёт несколько секунд и уходит сама. */
 function showResume(from: number): void {
   if (resumeTimer !== 0) window.clearTimeout(resumeTimer)
@@ -583,7 +636,8 @@ function start(url: string): void {
 }
 
 /** Поднялась заслонка — кадру играть нечего. Порядок важен: сначала пишем место остановки
- * (нужны живые секунда и длина), потом гасим тег; ключ забывается последним. */
+ * (нужны живые секунда и длина), потом гасим тег; ключ забывается последним.
+ * Открытый Hentasis живёт в общем теге: kodik-заслонка его кадр не гасит. */
 function stopFrame(): void {
   if (hentasis.state.open) return
   const el = videoEl.value
@@ -647,7 +701,8 @@ async function renewLink(why: string): Promise<boolean> {
 }
 
 /** Присмотр за сроком: меняем адрес заранее, пока старый играет. Сказать человеку есть о чём
- * только когда ссылка мертва и новую не дают который раз подряд. */
+ * только когда ссылка мертва и новую не дают который раз подряд. Пока играет Hentasis,
+ * kodik-ссылка не тикает: её срок никого не тревожит. */
 function watchLink(): void {
   if (hentasis.state.open) return
   if (veil.value || renewOn.value) return
@@ -664,7 +719,8 @@ function watchLink(): void {
 }
 
 /** Поток встал. Мёртвый адрес — норма добычи: берём новый и продолжаем с той же секунды,
- * жалоба подняла бы заслонку и убила место в серии. Отказ сети идёт человеку сразу. */
+ * жалоба подняла бы заслонку и убила место в серии. Отказ сети идёт человеку сразу.
+ * Если в общем теге жил файл Hentasis — виноват он: закрываем и возвращаем обычный поток. */
 async function onStreamDead(text: string, kind: DeadKind): Promise<void> {
   if (hentasis.state.open) {
     hentasis.state.trouble =
@@ -686,8 +742,6 @@ function pauseMainVideo(): void {
   videoEl.value?.pause()
 }
 
-/** Файл Hentasis играет в общем теге: ключ места — spotKey с меткой 'hx',
- * поэтому «продолжить с…» и история работают без отдельных механизмов. */
 /** Файл Hentasis играет в общем теге: ключ места — spotKey с меткой 'hx',
  * поэтому «продолжить с…» и история работают без отдельных механизмов. */
 function startHentasis(): void {
@@ -758,7 +812,7 @@ function resumeKodik(): void {
   if (url !== '') start(url)
 }
 
-/** «Сначала»: человек не согласен с меткой. Забываем её, чтобы не спорить. */
+/** «Сначала»: оставляем в памяти явный сброс точки продолжения. */
 function doRestart(): void {
   if (veil.value) return
 
@@ -768,7 +822,7 @@ function doRestart(): void {
     resumeTimer = 0
   }
 
-  if (spot !== '') forgetSpot(spot)
+  restartSpot(spot)
 
   const el = videoEl.value
   if (el === null) return
@@ -819,11 +873,18 @@ function onMeta(): void {
 /** Конец серии: следующая сама. Смотренное забывается: оно пройдено. */
 function onEnded(): void {
   if (hentasis.state.open) {
-    if (spot !== '') finishSpot(spot, total.value, aboutSpot(spot))
+    if (spot !== '') {
+      finishSpot(spot, total.value, aboutSpot(spot))
+      syncCompletedEpisodes()
+    }
     hxStep(1) // за краем группы pickHxEpisode молчит
     return
   }
-  if (spot !== '') finishSpot(spot, total.value, aboutSpot(spot))
+  // Метка уходит, а в истории серия встаёт целой: досмотренное не должно стоять там оборванным на предпоследней секунде.
+  if (spot !== '') {
+    finishSpot(spot, total.value, aboutSpot(spot))
+    syncCompletedEpisodes()
+  }
   if (hasNext.value) nextEpisode()
 }
 
@@ -907,7 +968,7 @@ function doPrev(): void {
 /** Выбор закрывает своё меню сам: меню, которое надо гасить, раздражает. */
 function takeHeight(height: number): void {
   menu.value = ''
-  pickHeight(height)
+  pickQuality(height)
 }
 
 function takeRate(next: number): void {
@@ -1000,6 +1061,7 @@ function sleep(): void {
   calmTimer = 0
   if (!playing.value || veil.value) return
   if (deckHot.value || menu.value !== '' || listOpen.value) return
+  if (document.activeElement?.closest('.am-play__voice')) return
 
   calm.value = true
 
@@ -1211,7 +1273,7 @@ function onKey(event: KeyboardEvent): void {
     return
   }
 
-  if (mediaId.value === 0) return
+  if (mediaId.value === 0 || event.defaultPrevented) return
 
   const here = document.activeElement
   const inList = here instanceof HTMLElement && here.closest('[data-zone]') !== null
@@ -1265,6 +1327,7 @@ onMounted(() => {
     applySound()
     applyRate()
   }
+
   // Вернулись на экран с уже выбранным файлом Hentasis: тег после размонтирования пуст —
   // ставим источник заново, место подскажет история.
   if (hentasis.state.open) {
@@ -1272,6 +1335,7 @@ onMounted(() => {
     if (hxFile !== undefined && hxFile.kind !== 'iframe') startHentasis()
     else pauseMainVideo()
   }
+
   window.addEventListener('keydown', onKey)
   window.addEventListener('pointerdown', onDown)
 
@@ -1280,6 +1344,8 @@ onMounted(() => {
 
   // Метки нужны и полке серий, и первому кадру: просим их пораньше.
   void whenWatchReady().then(() => {
+    syncCompletedEpisodes()
+
     const seen = peekPick(mediaId.value)
     if (seen === null || !seen.voiceKey.startsWith('hx:')) return
 
@@ -1325,6 +1391,9 @@ watch(
 
 // Новый адрес — новое аниме: экран не пересобирается, грузим сами.
 watch(mediaId, () => {
+  requestedPreviewsFor = 0
+  anilistPreviews.value = undefined
+  failedPreviews.clear()
   playback?.close()
   spot = ''
   hxVoice.value = -1
@@ -1339,6 +1408,36 @@ watch(mediaId, () => {
   meant = false
   void load()
 })
+
+watch([mediaId, voiceKey], syncCompletedEpisodes)
+
+watch(
+  missingPreviewMediaId,
+  async (id) => {
+    if (id === 0 || requestedPreviewsFor === id) return
+    requestedPreviewsFor = id
+    try {
+      const previews = await fetchEpisodePreviews([id])
+      if (mediaId.value === id) anilistPreviews.value = previews.get(id)
+    } catch (error) {
+      Logger('WARN', 'Плеер: не удалось получить превью серий', error)
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  [episode, episodeListEl],
+  ([, list]) => {
+    const active = list?.querySelector('[aria-current="true"]')
+    if (!list || !active) return
+    const viewport = list.getBoundingClientRect()
+    const row = active.getBoundingClientRect()
+    if (row.top < viewport.top) list.scrollTop += row.top - viewport.top
+    else if (row.bottom > viewport.bottom) list.scrollTop += row.bottom - viewport.bottom
+  },
+  { flush: 'post' },
+)
 
 // Заслонка поднялась — гасим кадр. Одна проверка на все три причины: поиск источников, ожидание ссылки и отказ потока.
 watch(veil, (on) => {
@@ -1403,6 +1502,7 @@ onBeforeUnmount(() => {
   // Отложенная запись уход с экрана не переживёт: просим записать сейчас.
   flushWatchKeep()
   clearHxSubtitles()
+
   // Уходим с экрана — возвращаем окно: полный экран был нужен кадру, не спискам.
   void wantWindowWide(false)
 
@@ -1416,10 +1516,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="am-page">
+  <section class="am-page am-player-page">
     <div v-if="mediaId === 0" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="question" /></span>
-      <span>Выберите аниме</span>
+      <span>Аниме не выбрано</span>
       <button class="am-btn am-btn--soft" type="button" @click="navigate('search')">
         Открыть каталог
       </button>
@@ -1452,7 +1552,17 @@ onBeforeUnmount(() => {
                и второй щелчок менял размер окна вместо ожидаемого. -->
           <div class="am-play__stage">
             <video ref="videoEl" class="am-play__frame" playsinline preload="metadata"></video>
+            <PlayerUpscale
+              v-if="upscale && upscaleEngine && videoEl && canUpscale"
+              :key="`${upscaleEngine}-${upscale}`"
+              :video="videoEl"
+              :limit="upscale"
+              :engine="upscaleEngine"
+              @failed="upscaleFailed"
+            />
+            <!-- Слой Hentasis поверх апскейлера: его iframe, когда открыт, живёт поверх всего кадра. -->
             <HentasisStage />
+
             <button
               v-if="!veil"
               class="am-play__tap"
@@ -1622,20 +1732,21 @@ onBeforeUnmount(() => {
                     </button>
                   </div>
 
-                  <div v-if="qualities.length > 0" class="am-play__pick">
+                  <div v-if="qualityOptions.length > 0" class="am-play__pick">
                     <Transition name="am-play-menu">
                       <ul v-if="menu === 'quality'" class="am-play__menu">
-                        <li v-for="quality in qualities" :key="quality.height">
+                        <li v-for="quality in qualityOptions" :key="quality">
                           <button
                             class="am-play__opt"
-                            :class="{ 'am-play__opt--on': quality.on }"
+                            :class="{ 'am-play__opt--on': quality === qualityNow }"
                             type="button"
-                            @click="takeHeight(quality.height)"
+                            :aria-pressed="quality === qualityNow"
+                            @click="takeHeight(quality)"
                           >
                             <span class="am-play__opt-tick">
-                              <Icon v-if="quality.on" :line="LINE.tick" />
+                              <Icon v-if="quality === qualityNow" :line="LINE.tick" />
                             </span>
-                            <span>{{ quality.label }}</span>
+                            <span>{{ qualityLabel(quality) }}</span>
                           </button>
                         </li>
                       </ul>
@@ -1648,7 +1759,7 @@ onBeforeUnmount(() => {
                       :aria-expanded="menu === 'quality'"
                       @click="menu = menu === 'quality' ? '' : 'quality'"
                     >
-                      {{ qualityNow }}
+                      {{ qualityLabel(qualityNow) }}
                     </button>
                   </div>
 
@@ -1657,8 +1768,8 @@ onBeforeUnmount(() => {
                     class="am-play__key"
                     :class="{ 'am-play__key--on': listOpen }"
                     type="button"
-                    data-tip="Серии и озвучки"
-                    aria-label="Серии и озвучки"
+                    data-tip="Серии"
+                    aria-label="Серии"
                     :aria-pressed="listOpen"
                     @click="listOpen = !listOpen"
                   >
@@ -1686,105 +1797,128 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- В театре списки живут ящиком по кнопке, а не поверх кадра: висеть
-             на видео всю серию им незачем. Вне театра это обычная колонка. -->
-        <aside v-if="!wide || listOpen" class="am-play__side">
-          <div class="am-play__box">
-            <h3 class="am-play__h">Озвучка</h3>
-
-            <ul
-              v-if="voices.length > 0 || hxGroups.length > 0"
-              class="am-play__list"
+        <aside
+          v-if="!wide || listOpen"
+          v-settle-layout
+          class="am-play__side"
+          aria-label="Очередь серий"
+        >
+          <div class="am-play__queue-head">
+            <div class="am-play__queue-title">
+              <h3 class="am-play__h">Серии</h3>
+              <span v-if="queue.length > 0" class="am-play__count">{{ queue.length }}</span>
+            </div>
+            <PickBox
+              v-if="voiceOptions.length > 0"
+              class="am-play__voice"
               data-zone="voices"
-            >
-              <li v-for="(group, gi) in hxGroups" :key="`hx-${gi}`">
-                <button
-                  class="am-play__item"
-                  :class="{ 'am-play__item--on': hxVoice === gi }"
-                  type="button"
-                  @click="pickHxVoice(gi)"
-                >
-                  <span class="am-play__word-cut">{{ group.label }}</span>
-                  <span class="am-play__src">Hentasis</span>
-                  <span v-if="group.items.length > 0" class="am-play__time"
-                    >файлов: {{ group.items.length }}</span
-                  >
-                </button>
-              </li>
-
-              <li v-for="voice in voices" :key="voice.key">
-                <button
-                  class="am-play__item"
-                  :class="{ 'am-play__item--on': voice.key === voiceKey }"
-                  type="button"
-                  @click="pickKodikVoice(voice.key)"
-                >
-                  <span class="am-play__word-cut">{{ voice.label }}</span>
-                  <span class="am-play__src">{{ voice.sourceLabel }}</span>
-                  <span v-if="voice.episodes > 0" class="am-play__time">
-                    серий: {{ voice.episodes }}
-                  </span>
-                </button>
-              </li>
-            </ul>
-
-            <p v-else class="am-play__none">Озвучек нет.</p>
+              :model-value="voiceKey"
+              :items="voiceOptions"
+              caption="Озвучка"
+              label="Озвучка"
+              wide
+              fit-viewport
+              @update:model-value="onVoiceChange"
+              @focusin="wake"
+              @focusout="wake"
+            />
           </div>
 
-          <div class="am-play__box">
-            <h3 class="am-play__h">Серии</h3>
+          <!-- Группы Hentasis: свои озвучки поверх kodik-списка. Выбор группы
+               подменяет полку серий файлами Hentasis. -->
+          <ul v-if="hxGroups.length > 0" class="am-play__list" data-zone="voices">
+            <li v-for="(group, gi) in hxGroups" :key="`hx-${gi}`">
+              <button
+                class="am-play__item"
+                :class="{ 'am-play__item--on': hxVoice === gi }"
+                type="button"
+                @click="pickHxVoice(gi)"
+              >
+                <span class="am-play__word-cut">{{ group.label }}</span>
+                <span class="am-play__src">Hentasis</span>
+                <span v-if="group.items.length > 0" class="am-play__time">
+                  файлов: {{ group.items.length }}
+                </span>
+              </button>
+            </li>
+          </ul>
 
-            <ul v-if="hxGroup !== null" class="am-play__list" data-zone="episodes">
-              <li v-for="(item, pos) in hxGroup.items" :key="item.file.url">
-                <button
-                  class="am-play__item"
-                  :class="{ 'am-play__item--on': hentasis.state.picked === item.index }"
-                  type="button"
-                  @click="pickHxEpisode(hxVoice, pos)"
+          <!-- С выбранной группой полка показывает файлы Hentasis, без неё —
+               обычную полку Kodik с превью и метками просмотра. -->
+          <ul v-if="hxGroup !== null" class="am-play__list" data-zone="episodes">
+            <li v-for="(item, pos) in hxGroup.items" :key="item.file.url">
+              <button
+                class="am-play__item"
+                :class="{ 'am-play__item--on': hentasis.state.picked === item.index }"
+                type="button"
+                @click="pickHxEpisode(hxVoice, pos)"
+              >
+                <span class="am-play__num">{{ pos + 1 }}</span>
+                <span class="am-play__word-cut">{{ item.file.label }}</span>
+                <span
+                  v-if="hxSeenShare(hxVoice, pos) > 0"
+                  class="am-play__seen"
+                  aria-hidden="true"
                 >
-                  <span class="am-play__num">{{ pos + 1 }}</span>
-                  <span class="am-play__word-cut">{{ item.file.label }}</span>
                   <span
-                    v-if="hxSeenShare(hxVoice, pos) > 0"
-                    class="am-play__seen"
-                    aria-hidden="true"
-                  >
-                    <span
-                      class="am-play__seen-fill"
-                      :style="{ width: hxSeenShare(hxVoice, pos) + '%' }"
-                    />
-                  </span>
-                </button>
-              </li>
-            </ul>
-            <ul v-else-if="episodes.length > 0" class="am-play__list" data-zone="episodes">
-              <li v-for="item in episodes" :key="item.number">
-                <button
-                  class="am-play__item"
-                  :class="{ 'am-play__item--on': item.number === episode }"
-                  type="button"
-                  @click="pickEpisode(item.number)"
-                >
-                  <span class="am-play__num">{{ item.number }}</span>
-                  <span class="am-play__word-cut">{{ item.title ?? 'Серия' }}</span>
-                  <span v-if="timeText(item.durationSec)" class="am-play__time">
-                    {{ timeText(item.durationSec) }}
-                  </span>
-
-                  <!-- Полоска просмотра: видно, где человек остановился,
-                       не открывая серию. -->
-                  <span v-if="seenShare(item.number) > 0" class="am-play__seen" aria-hidden="true">
+                    class="am-play__seen-fill"
+                    :style="{ width: hxSeenShare(hxVoice, pos) + '%' }"
+                  />
+                </span>
+              </button>
+            </li>
+          </ul>
+          <ul
+            v-else-if="queue.length > 0"
+            ref="episodeListEl"
+            class="am-play__list"
+            data-zone="episodes"
+          >
+            <li v-for="item in queue" :key="item.number">
+              <button
+                class="am-play__item"
+                :aria-current="item.number === episode ? 'true' : undefined"
+                type="button"
+                @click="pickEpisode(item.number)"
+              >
+                <span class="am-play__thumb" aria-hidden="true">
+                  <img
+                    v-if="item.still"
+                    :key="item.still"
+                    :src="item.still"
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    @error="markPreviewFailed(item.still)"
+                  />
+                  <Icon v-else :d="SIGN.play" />
+                  <span v-if="seenShare(item.number) > 0" class="am-play__seen">
                     <span
                       class="am-play__seen-fill"
                       :style="{ width: seenShare(item.number) + '%' }"
                     />
                   </span>
-                </button>
-              </li>
-            </ul>
+                </span>
+                <span class="am-play__ep-info">
+                  <span class="am-play__ep-name">{{ episodeLabel(item) }}</span>
+                  <span class="am-play__ep-meta">
+                    <span v-if="item.durationSec && item.durationSec > 0">{{
+                      clockText(item.durationSec)
+                    }}</span>
+                    <span
+                      v-if="seenShare(item.number) >= 100"
+                      class="am-play__checked"
+                      aria-label="Просмотрено"
+                    >
+                      <Icon :line="LINE.tick" />
+                    </span>
+                  </span>
+                </span>
+              </button>
+            </li>
+          </ul>
 
-            <p v-else class="am-play__none">Серий пока нет.</p>
-          </div>
+          <p v-else class="am-play__none">{{ busy ? 'Загрузка…' : 'Серий пока нет.' }}</p>
 
           <div class="am-play__box">
             <h3 class="am-play__h">Hentasis · 18+</h3>

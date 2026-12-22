@@ -26,9 +26,19 @@ const consent = ref<HTMLInputElement | null>(null)
 
 const slide = computed(() => {
   const current = SLIDES[step.value] ?? SLIDES[0]
+  if (props.phone && current.kind === 'feature' && current.scene === 'player') {
+    return {
+      ...current,
+      description:
+        'Плеер открывается в альбомном режиме. Просмотр продолжается с сохранённой позиции.',
+    }
+  }
   if (!props.television || current.kind !== 'feature') return current
   return TV_FEATURE_SLIDES[current.scene] ?? current
 })
+const providers = computed(() =>
+  props.phone ? PROVIDERS.filter((entry) => entry.title !== 'AnimeThemes') : PROVIDERS,
+)
 const last = computed(() => step.value === SLIDES.length - 1)
 const nextDisabled = computed(
   () => saving.value || ((slide.value.kind === 'agreement' || last.value) && !agreed.value),
@@ -83,7 +93,7 @@ watch(step, (index) => {
     releaseBack?.()
     releaseBack = undefined
   } else {
-    releaseBack ??= props.television?.pushBackStop(() => {
+    releaseBack ??= (props.television ?? props.phone)?.pushBackStop(() => {
       void move(-1)
       return true
     })
@@ -112,7 +122,7 @@ async function openLink(url: string): Promise<void> {
     await Bridge.shell.openExternal(url)
   } catch (error) {
     Logger('WARN', 'Онбординг: ссылка не открылась', error)
-    linkError.value = 'Не удалось открыть ссылку. Попробуйте ещё раз.'
+    linkError.value = 'Не удалось открыть ссылку. Её можно открыть повторно.'
   }
 }
 
@@ -129,7 +139,7 @@ async function next(): Promise<void> {
     emit('complete')
   } catch (error) {
     Logger('ERROR', 'Онбординг: не удалось сохранить согласие', error)
-    saveError.value = 'Не удалось сохранить согласие. Попробуйте ещё раз.'
+    saveError.value = 'Не удалось сохранить согласие. Сохранение можно повторить.'
   } finally {
     saving.value = false
   }
@@ -139,7 +149,11 @@ async function next(): Promise<void> {
 <template>
   <main
     class="am-intro"
-    :class="{ 'am-intro--desktop': desktop, 'am-intro--television': television }"
+    :class="{
+      'am-intro--desktop': desktop,
+      'am-intro--television': television,
+      'am-intro--phone': phone,
+    }"
     aria-labelledby="am-intro-title"
   >
     <component :is="desktop.background" v-if="desktop" />
@@ -165,7 +179,7 @@ async function next(): Promise<void> {
 
             <template v-else-if="slide.kind === 'providers'">
               <ul class="am-intro__providers">
-                <li v-for="provider in PROVIDERS" :key="provider.title">
+                <li v-for="provider in providers" :key="provider.title">
                   <strong v-if="television">{{ provider.title }}</strong>
                   <a v-else :href="provider.url" @click.prevent="openLink(provider.url)">
                     {{ provider.title }} <span aria-hidden="true">↗</span>
@@ -216,12 +230,12 @@ async function next(): Promise<void> {
                   <p>
                     AniMori — некоммерческий проект, который я развиваю в свободное время. Иногда за
                     маленьким улучшением стоит целый вечер работы. И когда кто-то ставит звёздочку
-                    или рассказывает о приложении другу, я понимаю, что этот вечер был не зря. Ваша
-                    поддержка помогает AniMori жить и развиваться.
+                    или рассказывает о приложении другу, я понимаю, что этот вечер был не зря.
+                    Поддержка помогает AniMori жить и развиваться.
                   </p>
                   <figure v-if="television" class="am-intro__qr-repository">
                     <img :src="television.repositoryCode" alt="" />
-                    <figcaption>Поставьте звёздочку на GitHub</figcaption>
+                    <figcaption>Поставить звёздочку на GitHub</figcaption>
                   </figure>
                   <a
                     v-else
@@ -229,7 +243,7 @@ async function next(): Promise<void> {
                     :href="REPOSITORY"
                     @click.prevent="openLink(REPOSITORY)"
                   >
-                    Поставьте звёздочку на GitHub <span aria-hidden="true">↗</span>
+                    Поставить звёздочку на GitHub <span aria-hidden="true">↗</span>
                   </a>
                 </div>
                 <figure class="am-intro__joke">
@@ -260,29 +274,8 @@ async function next(): Promise<void> {
 
       <footer class="am-intro__footer">
         <p v-if="saveError" class="am-intro__error" role="alert">{{ saveError }}</p>
-        <div class="am-intro__position">
-          <span>Шаг {{ step + 1 }} из {{ SLIDES.length }}</span>
-          <span
-            class="am-intro__steps"
-            :aria-hidden="television ? undefined : 'true'"
-            :role="television ? 'progressbar' : undefined"
-            :aria-label="television ? 'Прохождение знакомства' : undefined"
-            :aria-valuemin="television ? 0 : undefined"
-            :aria-valuenow="television ? step + 1 : undefined"
-            :aria-valuemax="television ? SLIDES.length : undefined"
-          >
-            <i
-              v-for="(item, index) in SLIDES"
-              :key="item.title"
-              :class="{
-                'am-intro__step--done': index < step,
-                'am-intro__step--here': index === step,
-              }"
-            />
-          </span>
-        </div>
         <progress
-          v-if="!television"
+          class="am-intro__progress"
           :value="step + 1"
           :max="SLIDES.length"
           aria-label="Прохождение знакомства"
@@ -313,7 +306,7 @@ async function next(): Promise<void> {
             >
               <path d="M19 12H5 M12 5l-7 7 7 7" />
             </svg>
-            <template v-else>Предыдущий</template>
+            <template v-else>{{ phone ? 'Назад' : 'Предыдущий' }}</template>
           </button>
           <button
             ref="nextButton"
@@ -336,7 +329,9 @@ async function next(): Promise<void> {
             >
               <path d="M5 12h14 M12 5l7 7-7 7" />
             </svg>
-            <template v-else>{{ last ? 'Открыть AniMori' : 'Следующий' }}</template>
+            <template v-else>{{
+              last ? 'Открыть AniMori' : phone ? 'Далее' : 'Следующий'
+            }}</template>
           </button>
         </div>
       </footer>

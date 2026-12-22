@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import AgeBadge from '../../../../../packages/discovery/shelves/AgeBadge.vue'
 // На приставке нет входа в AniList, выгрузки в XML и плашки со звездой. Панели спрятаны за плитами мозаики: обход пульта получает шесть остановок, а панель открывается окном поверх экрана.
 
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { Bridge } from '@/bridge'
 import { importResultText } from '@/utils/import-text'
@@ -10,6 +11,7 @@ import {
   entryCount,
   forgetCollection,
   initCollection,
+  pullFromAniListByNick,
   pullFromMalFile,
   pullFromShikimori,
   refreshFromServer,
@@ -18,6 +20,8 @@ import {
   type PullMode,
 } from '@/core/collection'
 import { datasetStatus, initDatasetNames } from '@/core/dataset-names'
+import DataCheck from '../../../../../packages/settings/DataCheck.vue'
+import { watchKodikStatus } from '@/core/kodik-index'
 import { clearCache, getDbStats } from '@/core/db'
 import { adultByBirth } from '@/core/adult'
 import { buildMalXml, malXmlFileName, parseMalXml } from '@/core/mal-xml'
@@ -53,9 +57,6 @@ import { SAKURA_ROSETTE, SAKURA_ROSETTE_BOX } from '../sakura'
 
 const version = __ANIMORI_VERSION__
 
-/** Слабая ли площадка — то есть телевизор. По ней строка-тумблер берёт фокус сама,
- * а галочка внутри уходит из обхода: см. разметку тумблера. */
-
 /// Человеку важна его система, а не имя нашей сборки: слово «app» ему не говорит ничего.
 function systemName(): string {
   const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent
@@ -77,17 +78,6 @@ function onDatasetLink(): void {
   void Bridge.shell.openExternal(DATASET_URL)
 }
 
-/** Адрес репозитория и просьба при нём. В «О программе», а не окном при запуске:
- * окно на старте читается вымогательством. Звезда значит «пригодилось», issue — «сломалось»,
- * и обе вещи делаются в одном месте. */
-const REPO_URL = 'https://github.com/foulnike/Animori'
-
-function onRepoLink(): void {
-  void Bridge.shell.openExternal(REPO_URL)
-}
-
-/** Есть ли куда вести ссылкам наружу. На телевизоре браузера нет, и обе кнопки уводили бы в никуда:
- * плашка репозитория снимается целиком, а имя датасета остаётся простым текстом. */
 const outside = canOpenOutside()
 
 // Ошибки показываются рядом с кнопкой, а не глотаются: молчаливый catch означал бы кнопку, которая не говорит почему.
@@ -109,6 +99,9 @@ const clearBtn = ref<HTMLButtonElement | null>(null)
 /** Ник на Шикимори. Списывается с памяти настроек один раз: общий объект настроек
  * не реактивен, и v-model по его полю не показал бы набранное. */
 const shikiNick = ref(settings.shikiNick)
+const anilistNick = ref(settings.anilistNick)
+const importSource = ref<'nick' | 'account'>('account')
+const anilistNote = ref('')
 
 /** Кнопка переноса списка: запасная цель возврата фокуса после переноса — кнопки
  *  вопроса, с которых его начали, к этому времени нет в разметке. */
@@ -164,7 +157,7 @@ function onLogin(): void {
 /** Отключение аккаунта: связь рвётся, список остаётся местным (3.16). */
 function onLogout(): void {
   void guard(async () => {
-    note.value = ''
+    anilistNote.value = ''
     asking.value = false
 
     await logout()
@@ -172,7 +165,8 @@ function onLogout(): void {
     login.value = null
     await readState()
 
-    note.value = left > 0 ? `Аккаунт отключён. Записей в списке: ${left}.` : 'Аккаунт отключён.'
+    anilistNote.value =
+      left > 0 ? `Аккаунт отключён. Записей в списке: ${left}.` : 'Аккаунт отключён.'
   })
 }
 
@@ -189,20 +183,30 @@ function onManual(): void {
 /** Перенос списка с AniList одним из двух способов; зовётся только из подтверждения, никогда сам.
  * Итог говорится числами: после слияния важно не общее число, а что стало с набранным здесь. */
 function onPull(mode: PullMode): void {
+  const source = importSource.value
+  const nick = anilistNick.value.trim()
+  if (busy.value || (source === 'nick' && !nick)) return
   asking.value = false
 
   void guard(async () => {
-    note.value = ''
-    const done = await refreshFromServer(mode)
+    anilistNote.value = ''
+    const done =
+      source === 'nick' ? await pullFromAniListByNick(nick, mode) : await refreshFromServer(mode)
     await readState()
 
-    note.value = importResultText(done)
+    anilistNote.value = importResultText(done)
   })
 }
 
 /** Нажатие на кнопку переноса: сначала вопрос, действие потом. */
-function onAsk(): void {
-  note.value = ''
+function saveAniListNick(): void {
+  void saveSetting('anilistNick', 'am_anilist_nick', anilistNick.value.trim())
+}
+
+function onAsk(source: 'nick' | 'account'): void {
+  if (busy.value || (source === 'nick' && !anilistNick.value.trim())) return
+  importSource.value = source
+  anilistNote.value = ''
   error.value = ''
   asking.value = true
 }
@@ -311,6 +315,13 @@ const datasetText = ref('')
  * человек прочитает и не заметит, а подсветку — заметит. */
 const datasetStale = ref(false)
 
+const kodikStatus = ref({ text: '', stale: false })
+onBeforeUnmount(
+  watchKodikStatus((status) => {
+    kodikStatus.value = status
+  }),
+)
+
 /** Порог, после которого возраст датасета подсвечивается. Тридцать дней — это три
  * пропущенные недельные сборки: одна могла упасть случайно, три значат, что расписание уснуло. */
 const STALE_DAYS = 30
@@ -338,7 +349,7 @@ async function onUpCheck(): Promise<void> {
     if (updateOffer.value === null) upNote.value = 'Установлена последняя версия.'
   } catch {
     updateOffer.value = null
-    upNote.value = 'Не удалось проверить обновления. Повторите позже.'
+    upNote.value = 'Не удалось проверить обновления. Проверку можно повторить позже.'
   } finally {
     upBusy.value = false
     // Кнопка гасла disabled, и пульт стоял на крестике: возвращаем его к ответу, который теперь читается строкой ниже.
@@ -427,6 +438,10 @@ async function readState(): Promise<void> {
 
   // Датасет поднимается тем же общим обещанием, что и на старте: второй цены чтения здесь нет.
   await initDatasetNames()
+  showDatasetStatus()
+}
+
+function showDatasetStatus(): void {
   const ds = datasetStatus()
   if (ds.loaded && ds.builtAt !== null) {
     const date = new Date(ds.builtAt).toLocaleDateString('ru-RU')
@@ -670,13 +685,9 @@ onMounted(() => {
 
             <span class="am-serv__text">
               <span class="am-serv__name">AniList</span>
-              <span class="am-serv__note">
-                {{
-                  authStatus.authorized
-                    ? `Подключён ${expiryText(authStatus.expiresAt)}.`
-                    : 'Нужен вход в аккаунт.'
-                }}
-              </span>
+              <span v-if="authStatus.authorized" class="am-serv__note">{{
+                expiryText(authStatus.expiresAt)
+              }}</span>
             </span>
 
             <span class="am-flag" :class="{ 'am-flag--on': authStatus.authorized }">
@@ -684,6 +695,25 @@ onMounted(() => {
               {{ authStatus.authorized ? 'подключён' : 'не подключён' }}
             </span>
           </div>
+
+          <form class="am-row" @submit.prevent="onAsk('nick')">
+            <label class="am-field">
+              <input
+                v-model.trim="anilistNick"
+                class="am-input"
+                type="text"
+                aria-label="Никнейм AniList"
+                placeholder="Никнейм AniList"
+                autocomplete="off"
+                autocapitalize="off"
+                :disabled="busy"
+                @blur="saveAniListNick"
+              />
+            </label>
+            <button type="submit" class="am-btn" :disabled="busy || !anilistNick.trim()">
+              {{ busy && importSource === 'nick' ? 'Переносим…' : 'Импортировать' }}
+            </button>
+          </form>
 
           <div class="am-row">
             <button
@@ -697,8 +727,8 @@ onMounted(() => {
             </button>
 
             <template v-else>
-              <button class="am-btn" type="button" :disabled="busy" @click="onAsk">
-                {{ busy ? 'Импорт…' : 'Импортировать' }}
+              <button class="am-btn" type="button" :disabled="busy" @click="onAsk('account')">
+                {{ busy && importSource === 'account' ? 'Импорт…' : 'Импортировать из аккаунта' }}
               </button>
               <button class="am-btn am-btn--ghost" type="button" :disabled="busy" @click="onLogout">
                 Отключить
@@ -744,7 +774,14 @@ onMounted(() => {
 
           <div v-if="manualOpen && !authStatus.authorized" class="am-row">
             <label class="am-field">
-              <input v-model="manual" class="am-input" type="text" placeholder="Токен AniList" />
+              <input
+                v-model="manual"
+                class="am-input"
+                type="password"
+                aria-label="Токен AniList"
+                placeholder="Токен AniList"
+                autocomplete="off"
+              />
             </label>
             <button
               class="am-btn"
@@ -756,6 +793,7 @@ onMounted(() => {
             </button>
           </div>
 
+          <p v-if="anilistNote" class="am-note" role="status">{{ anilistNote }}</p>
           <p v-if="error" class="am-error">{{ error }}</p>
         </div>
 
@@ -774,8 +812,10 @@ onMounted(() => {
                 v-model="shikiNick"
                 class="am-input"
                 type="text"
-                aria-label="Имя открытого профиля Шикимори"
-                placeholder="Имя открытого профиля"
+                aria-label="Никнейм Шикимори"
+                autocomplete="off"
+                autocapitalize="off"
+                placeholder="Никнейм Шикимори"
                 :disabled="shikiBusy"
                 @change="onShikiNick"
               />
@@ -835,11 +875,11 @@ onMounted(() => {
             <span class="am-serv__text">
               <span class="am-serv__name">MyAnimeList</span>
               <span class="am-serv__note">
-                Перейдите
+                Файл XML можно выгрузить на
                 <button v-if="outside" class="am-link" type="button" @click="onMalExportLink">
-                  сюда
+                  MyAnimeList
                 </button>
-                <span v-else>сюда</span>
+                <span v-else>MyAnimeList</span>
                 → «Export my anime list».
               </span>
             </span>
@@ -855,7 +895,7 @@ onMounted(() => {
            список целиком. -->
           <div v-if="askingMal && malFile" class="am-ask">
             <p class="am-ask__text">
-              Файл: {{ malFile.name }}, записей в нём {{ malFile.count }}. Записей у вас:
+              Файл: {{ malFile.name }}, записей в нём {{ malFile.count }}. Записей в моём списке:
               {{ listCount }}.
             </p>
 
@@ -978,6 +1018,7 @@ onMounted(() => {
             :key="item.name"
             v-tip="item.hint"
             class="am-skins__btn"
+            :aria-pressed="item.name === appearance"
             :class="{ 'am-skins__btn--on': item.name === appearance }"
             type="button"
             @click="setAppearance(item.name)"
@@ -1028,7 +1069,7 @@ onMounted(() => {
             :aria-checked="adultMode === 'full'"
             @click="setAdultMode('full')"
           >
-            <span class="am-adult-mode__chip am-adult-mode__chip--muted">18+</span>
+            <AgeBadge tone="muted" />
             <span><strong>Скрыто</strong></span>
           </button>
           <button
@@ -1039,7 +1080,7 @@ onMounted(() => {
             :aria-checked="adultMode === 'partial'"
             @click="setAdultMode('partial')"
           >
-            <span class="am-adult-mode__chip am-adult-mode__chip--blue">18+</span>
+            <AgeBadge tone="blue" />
             <span><strong>Частично</strong></span>
           </button>
           <button
@@ -1050,29 +1091,26 @@ onMounted(() => {
             :aria-checked="adultMode === 'none'"
             @click="setAdultMode('none')"
           >
-            <span class="am-adult-mode__chip am-adult-mode__chip--red">18+</span>
+            <AgeBadge tone="red" />
             <span><strong>Показано</strong></span>
           </button>
         </div>
 
         <div v-if="ageVerified && adultMode !== 'full'" class="am-adult-note">
+          <p><AgeBadge tone="red" /> — Хентай и сексуальный контент по версии AniList.</p>
           <p>
-            <span class="am-adult-chip am-adult-chip--red">18+</span> — Хентай и сексуальный контент
-            по версии AniList.
-          </p>
-          <p>
-            <span class="am-adult-chip am-adult-chip--blue">18+</span> — Теги, которые могут
-            содержать потенциально неприемлемый контент. Порог скрытия определяется долей тега в
-            тайтле. Можно настроить.
+            <AgeBadge tone="blue" /> — Теги, которые могут содержать потенциально неприемлемый
+            контент. Порог скрытия определяется долей тега в тайтле. Можно настроить.
           </p>
         </div>
         <div v-if="adultMode === 'partial' && ageVerified" class="am-adult-options">
           <p class="am-adult-options__title">Синие теги</p>
           <p class="am-adult-options__hint">
-            Выберите, какие категории скрывать, и задайте порог для каждой.
+            Для каждой категории можно настроить свой порог скрытия.
           </p>
-          <label v-for="(rule, name) in adultTagRules" :key="name" class="am-adult-tag"
-            ><input
+          <div v-for="(rule, name, index) in adultTagRules" :key="name" class="am-adult-tag">
+            <input
+              :id="'rule-' + index"
               type="checkbox"
               :checked="rule.hideInPartial"
               @change="
@@ -1082,8 +1120,9 @@ onMounted(() => {
                   ($event.target as HTMLInputElement).checked,
                 )
               "
-            /><span class="am-adult-tag__name">{{ tagWord(name) }}</span
-            ><input
+            /><label :for="'rule-' + index" class="am-adult-tag__name">{{ tagWord(name) }}</label>
+            <input
+              :aria-label="'Порог скрытия · ' + tagWord(name)"
               class="am-adult-tag__range"
               type="range"
               min="0"
@@ -1096,12 +1135,12 @@ onMounted(() => {
                   ($event.target as HTMLInputElement).valueAsNumber,
                 )
               "
-            /><output>{{ rule.threshold }}%</output></label
-          >
+            /><output>{{ rule.threshold }}%</output>
+          </div>
         </div>
 
         <div v-if="askingAge" class="am-age">
-          <p class="am-age__ask">Укажите ваш возраст</p>
+          <p class="am-age__ask">Возрастная группа</p>
 
           <DateField
             :value="birth"
@@ -1143,7 +1182,13 @@ onMounted(() => {
           <li class="am-fact">
             <span class="am-fact__name">Датасет названий</span>
             <span class="am-fact__value" :class="{ 'am-fact__value--stale': datasetStale }">
-              {{ datasetText }}
+              <DataCheck source="names" @checked="showDatasetStatus">{{ datasetText }}</DataCheck>
+            </span>
+          </li>
+          <li class="am-fact">
+            <span class="am-fact__name">Индекс Kodik</span>
+            <span class="am-fact__value" :class="{ 'am-fact__value--stale': kodikStatus.stale }">
+              <DataCheck source="kodik">{{ kodikStatus.text }}</DataCheck>
             </span>
           </li>
         </ul>
@@ -1174,36 +1219,6 @@ onMounted(() => {
             Открыть animori-data
           </button>
         </p>
-
-        <!-- Плашка репозитория: не строка заметок, а приглашение — свой фон и своё сердце,
-             нажимается вся плашка. Почему именно здесь — у REPO_URL в скрипте. -->
-        <button class="am-repo" type="button" @click="onRepoLink">
-          <svg class="am-repo__heart" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-            <!-- Градиент сердцу задан классами: stop-color через var() в атрибуте не читается. -->
-            <defs>
-              <linearGradient
-                id="am-repo-heart"
-                x1="2.4"
-                y1="2.4"
-                x2="13.6"
-                y2="13.6"
-                gradientUnits="userSpaceOnUse"
-              >
-                <stop class="am-repo__stop" offset="0" />
-                <stop class="am-repo__stop am-repo__stop--end" offset="1" />
-              </linearGradient>
-            </defs>
-            <path
-              fill="url(#am-repo-heart)"
-              d="M8 14.1S1.9 10.3 1.9 6.1C1.9 3.9 3.7 2.4 5.5 2.4 6.8 2.4 7.6 3.1 8 4c.4-.9 1.2-1.6 2.5-1.6 1.8 0 3.6 1.5 3.6 3.7 0 4.2-6.1 8-6.1 8Z"
-            />
-          </svg>
-
-          <span class="am-repo__text">
-            AniMori — бесплатное приложение без рекламы и телеметрии. Поддержите проект звёздочкой
-            на GitHub. Там же можно сообщить об ошибке.
-          </span>
-        </button>
 
         <!-- Источники и права — последнее в окне: дальше читать нечего. -->
         <CreditsBox />

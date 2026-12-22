@@ -15,6 +15,7 @@ import EmptyMark from '../components/EmptyMark.vue'
 import EntrySheet from '../components/EntrySheet.vue'
 import MediaRow from '../components/MediaRow.vue'
 import PickBox from '../components/PickBox.vue'
+import TileMark from '../../../../../packages/discovery/shelves/TileMark.vue'
 import { statusList } from '../labels'
 import { navigate } from '../router'
 
@@ -88,10 +89,6 @@ const limit = ref(PAGE_LIMIT)
 /** Сколько строк отобралось до обрезки потолком. */
 const picked = ref(0)
 
-/** Сколько строк спрятал тумблер показа взрослого. Нужно подписи под списком: закладка
- * на сорок три записи, где видно сорок, читалась бы потерей своих же данных. */
-const hidden = ref(0)
-
 /** Метка конца списка: по её появлению в окне заказывается добор. */
 const tailMark = ref<HTMLElement | null>(null)
 
@@ -105,7 +102,7 @@ const editName = ref('')
 const editStamp = ref(0)
 
 /** Закладки статуса. Список теперь одного вида, и подписи у него одни. */
-const statusTabs = statusList()
+const statusTabs = [{ key: 'ALL', title: 'Всё', glyph: 'grid' as const }, ...statusList()]
 
 const searching = computed(() => word.value.trim() !== '')
 const shown = computed(() =>
@@ -141,9 +138,6 @@ const editOngoing = computed<boolean>(() => (editLook.value?.airingEpisode ?? nu
  * перерисовываются плитки, когда добрались обложки и названия. */
 let foundEntries: SnapshotEntry[] = []
 
-/** Сколько находок последнего поиска спрятал тумблер. Тоже не реактивное. */
-let foundHidden = 0
-
 /** Номер идущего поиска: старый видит, что его ответ больше не нужен. */
 let searchRun = 0
 
@@ -161,7 +155,9 @@ function describe(e: unknown): string {
  * закладка тогда не главная, а слово главное. Потолок отрезается после сортировки. */
 function redraw(): void {
   // Взрослое прячется и здесь: тумблер один на всё приложение. Числа считаются по видимому, а не по всей коллекции: подпись «Закладки: 43» над сорока строками читалась бы пропажей.
-  const raw = searching.value ? foundEntries : selectEntries({ status: [activeStatus.value] })
+  const raw = searching.value
+    ? foundEntries
+    : selectEntries(activeStatus.value === 'ALL' ? {} : { status: [activeStatus.value] })
   const list = keepAllowed(
     raw,
     (entry) => entry.isAdult,
@@ -169,9 +165,12 @@ function redraw(): void {
   )
 
   counts.value = countByStatus({ hideAdult: true })
+  counts.value.set(
+    'ALL',
+    [...counts.value.values()].reduce((sum, n) => sum + n, 0),
+  )
   total.value = countEntries({ hideAdult: true })
   // Поиск считает спрятанное сам: он отсеивает находки ещё до выдачи.
-  hidden.value = searching.value ? foundHidden : raw.length - list.length
 
   picked.value = list.length
   rows.value = sortEntries(list, sortKey.value).slice(0, limit.value).map(toRow)
@@ -214,7 +213,6 @@ async function runSearch(): Promise<void> {
 
   if (asked === '') {
     foundEntries = []
-    foundHidden = 0
     refill()
     return
   }
@@ -226,7 +224,6 @@ async function runSearch(): Promise<void> {
     if (mine !== searchRun) return
 
     foundEntries = found.entries
-    foundHidden = found.hidden
     refill()
   } catch (e) {
     Logger('WARN', 'Списки: поиск по своему списку не удался', e)
@@ -399,9 +396,10 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="am-page">
+    <h1 class="am-h2">Моё</h1>
     <div class="am-lists__top">
       <label class="am-find">
-        <span class="am-find__mark" aria-hidden="true">⌕</span>
+        <span class="am-find__mark" aria-hidden="true"><TileMark name="search" /></span>
         <input
           v-model="word"
           class="am-find__field"
@@ -457,8 +455,10 @@ onBeforeUnmount(() => {
         class="am-chip"
         :class="{ 'am-chip--on': tab.key === activeStatus }"
         type="button"
+        :aria-pressed="tab.key === activeStatus"
         @click="pickStatus(tab.key)"
       >
+        <TileMark :name="tab.glyph" :data-status="tab.key" />
         {{ tab.title }}
         <span class="am-chip__num">{{ counts.get(tab.key) ?? 0 }}</span>
       </button>
@@ -478,23 +478,10 @@ onBeforeUnmount(() => {
       </li>
     </ul>
 
-    <!-- Пустой список и список, целиком скрытый меткой 18+, — разные вещи: первое правда, второе ложь. -->
-    <div v-else-if="total === 0 && hidden === 0" class="am-empty">
-      <span class="am-empty__mark"><EmptyMark name="tray" /></span>
-      <span>Записей пока нет.</span>
-      <span>Добавьте аниме из поиска или импортируйте список.</span>
-    </div>
-
     <div v-else-if="total === 0" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="tray" /></span>
-      <span>Записи скрыты фильтром 18+</span>
-      <button
-        class="am-btn am-btn--soft"
-        type="button"
-        @click="navigate('settings', { id: 'adult' })"
-      >
-        Настройки 18+
-      </button>
+      <span>Записей пока нет.</span>
+      <span>Аниме можно добавить из каталога или импортировать список.</span>
     </div>
 
     <div v-else-if="searchBusy && rows.length === 0" class="am-empty">
@@ -503,39 +490,15 @@ onBeforeUnmount(() => {
 
     <div v-else-if="searching && rows.length === 0" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="magnifier" /></span>
-      <template v-if="hidden > 0">
-        <span>Результаты скрыты фильтром 18+</span>
-        <button
-          class="am-btn am-btn--soft"
-          type="button"
-          @click="navigate('settings', { id: 'adult' })"
-        >
-          Настройки 18+
-        </button>
-      </template>
-      <template v-else>
-        <span>В своём списке ничего не нашлось.</span>
-        <span>Попробуйте поискать в каталоге.</span>
-      </template>
+      <span>В своём списке ничего не нашлось.</span>
+      <span>Продолжить поиск можно в каталоге.</span>
     </div>
 
     <!-- Пустая закладка — не пустой список: записи у человека есть, они просто в других закладках.
      Прежде здесь стояла одна строка «записей нет», и она читалась как потеря списка целиком. -->
     <div v-else-if="rows.length === 0" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="tray" /></span>
-      <template v-if="hidden > 0">
-        <span>Записи скрыты фильтром 18+</span>
-        <button
-          class="am-btn am-btn--soft"
-          type="button"
-          @click="navigate('settings', { id: 'adult' })"
-        >
-          Настройки 18+
-        </button>
-      </template>
-      <template v-else>
-        <span>В этой закладке записей нет.</span>
-      </template>
+      <span>В этой закладке записей нет.</span>
     </div>
 
     <!-- Метки показа на строках нет нарочно: её вешали на плитки, потому что доступность источника
@@ -549,6 +512,7 @@ onBeforeUnmount(() => {
         :cover="row.cover"
         :color="row.color"
         :mark="row.mark"
+        :status="row.status"
         :repeat="row.repeat"
         :ongoing="row.ongoing"
         :soon="row.soon"
@@ -572,7 +536,6 @@ onBeforeUnmount(() => {
 
     <p class="am-lists__foot">
       {{ rows.length }} из {{ shown }} · всего {{ total }}
-      <template v-if="hidden > 0"> · скрыто 18+: {{ hidden }}</template>
       <template v-if="looksBusy"> · обложки…</template>
       <template v-if="titlesBusy"> · названия…</template>
       <template v-if="playBusy"> · доступность…</template>

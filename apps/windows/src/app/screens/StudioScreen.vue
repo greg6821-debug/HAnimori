@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { fetchStudioWorks, STUDIO_PAGE_SIZE, type MediaBrief } from '@/api/anilist-media'
 import { setupVideoSources } from '@/api/video-sources'
-import { hiddenCount, keepAllowed } from '@/core/adult'
+import { keepAllowed } from '@/core/adult'
 import { initCollection } from '@/core/collection'
 import { rememberBrief } from '@/core/media-looks'
 import { peekRussianName, prefetchRussianNames } from '@/core/media-title'
@@ -40,14 +40,14 @@ const WANT = STUDIO_PAGE_SIZE
  * а бесконечный цикл на медленном источнике хуже неполного ряда. */
 const PAGE_TRIES = 4
 
+const props = defineProps<{ embeddedId?: number }>()
+const emit = defineEmits<{ open: [] }>()
+
 const name = ref('')
 const rows = ref<TileRow[]>([])
 const busy = ref(false)
 const trouble = ref('')
 const hasNext = ref(false)
-
-/** Скрытое отбором 18+ число говорится вслух, а не тихо теряется. */
-const hidden = ref(0)
 
 /** Литография студии или `null`. Промах штатен: шапка останется текстом. */
 const logo = ref<string | null>(null)
@@ -81,6 +81,7 @@ let seenTimer: ReturnType<typeof setTimeout> | null = null
 let priming: Promise<void> = Promise.resolve()
 
 const studioId = computed<number>(() => {
+  if (props.embeddedId !== undefined) return props.embeddedId
   const raw = Number(currentRoute.value.params.id ?? '')
   return Number.isFinite(raw) && raw > 0 ? raw : 0
 })
@@ -244,7 +245,6 @@ async function load(add = false): Promise<void> {
     rows.value = []
     name.value = ''
     logo.value = null
-    hidden.value = 0
     hasNext.value = false
 
     // Показанное относилось к прошлой сетке: спрашивать о нём больше некого.
@@ -284,11 +284,11 @@ async function load(add = false): Promise<void> {
       sourceMore = found.hasNext
       pool.push(...found.items)
 
-      if (!add && tries === 1) void fillLogo(mine, found.name)
+      if (props.embeddedId === undefined && !add && tries === 1) void fillLogo(mine, found.name)
     }
 
     if (failed && pool.length === 0) {
-      trouble.value = 'Каталог не ответил. Попробуйте ещё раз через минуту.'
+      trouble.value = 'Каталог не ответил. Запрос можно повторить через минуту.'
       return
     }
 
@@ -299,11 +299,6 @@ async function load(add = false): Promise<void> {
     spare = rest
     raw = [...raw, ...take]
 
-    hidden.value = hiddenCount(
-      raw,
-      (brief) => brief.isAdult,
-      (brief) => brief.tags,
-    )
     briefs = keepAllowed(
       raw,
       (brief) => brief.isAdult,
@@ -328,6 +323,7 @@ function onMore(): void {
 
 /** Переход на карточку тайтла. */
 function open(mediaId: number): void {
+  emit('open')
   navigate('media', { id: String(mediaId) })
 }
 
@@ -364,17 +360,21 @@ watch(studioId, () => {
 </script>
 
 <template>
-  <section class="am-page">
+  <section
+    v-settle-layout
+    class="am-page"
+    :class="{ 'am-card-window__body am-studio-body': embeddedId !== undefined }"
+  >
     <div v-if="studioId === 0" class="am-empty">
       <span class="am-empty__mark"><EmptyMark name="question" /></span>
       <span>Студия не выбрана: в адресе нет номера.</span>
-      <span>Откройте студию из карточки аниме.</span>
+      <span>Страница студии открывается из карточки аниме.</span>
     </div>
 
     <template v-else>
-      <header v-if="name" class="am-studio">
+      <header v-if="name && embeddedId === undefined" class="am-studio">
         <!-- Литография только когда она есть: буква в квадрате на её месте
-             ничего не сообщала и только шумела рядом с названием. -->
+     ничего не сообщала и только шумела рядом с названием. -->
         <img
           v-if="logo"
           class="am-studio__logo"
@@ -387,13 +387,19 @@ watch(studioId, () => {
 
         <div class="am-studio__text">
           <h2 class="am-studio__name">{{ name }}</h2>
-          <p v-if="hidden > 0" class="am-meta">Скрыто с меткой 18+: {{ hidden }}</p>
         </div>
       </header>
 
-      <p v-else-if="hidden > 0" class="am-meta">Скрыто с меткой 18+: {{ hidden }}</p>
-
-      <p v-if="trouble" class="am-error">{{ trouble }}</p>
+      <div v-if="trouble" class="am-studio-error">
+        <p class="am-error">{{ trouble }}</p>
+        <button
+          class="am-btn am-studio-more"
+          type="button"
+          @click="rows.length ? onMore() : load()"
+        >
+          Повторить
+        </button>
+      </div>
 
       <ul v-if="busy && rows.length === 0" class="am-grid am-studio-grid">
         <li v-for="n in HOLD_COUNT" :key="n" class="am-hold">
@@ -403,15 +409,15 @@ watch(studioId, () => {
       </ul>
 
       <!-- Пустая студия — не ошибка и не пустой поиск: работы приходят из AniList,
-           добавить их отсюда нельзя. Прежняя одна строка читалась как «не прогрузилось». -->
+   добавить их отсюда нельзя. Прежняя одна строка читалась как «не прогрузилось». -->
       <div v-else-if="rows.length === 0 && !busy && trouble === ''" class="am-empty">
         <span class="am-empty__mark"><EmptyMark name="studio" /></span>
         <span>У студии пока ничего не числится.</span>
       </div>
 
       <!-- Отметка показа на каждой плитке: только о попавших в окно
-           спрашиваются источники видео. -->
-      <ul v-else class="am-grid am-studio-grid">
+   спрашиваются источники видео. -->
+      <ul v-else v-settle-layout class="am-grid am-studio-grid">
         <MediaTile
           v-for="row in rows"
           :key="row.mediaId"
@@ -421,20 +427,27 @@ watch(studioId, () => {
           :cover="row.cover"
           :color="row.color"
           :score="row.score"
-          :mark="row.mark"
+          :list-status="row.listStatus"
+          :repeat="row.repeat"
+          :note="row.note"
           :own="row.own"
           :done="row.done"
+          :ongoing="row.ongoing"
           :soon="row.soon"
           :play="row.play"
           :adult="row.adult"
           :regulated="row.regulated"
-          stack-tags
           @open="open(row.mediaId)"
         />
       </ul>
 
       <div v-if="hasNext" class="am-more">
-        <button class="am-btn am-btn--soft" type="button" :disabled="busy" @click="onMore">
+        <button
+          class="am-btn am-btn--more am-studio-more"
+          type="button"
+          :disabled="busy"
+          @click="onMore"
+        >
           {{ busy ? 'Загрузка…' : 'Показать ещё' }}
         </button>
       </div>
@@ -443,17 +456,18 @@ watch(studioId, () => {
 </template>
 
 <style scoped>
-/* Шапка студии: имя и литография, если она есть у источника. */
+.am-studio-body {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+
 .am-studio {
   display: flex;
   gap: 16px;
   align-items: center;
-  padding: 14px 18px;
-  background: var(--am-glass);
-  border: 1px solid var(--am-line-soft);
-  border-radius: var(--am-r-leaf);
-  box-shadow: inset 0 1px 0 var(--am-edge);
-  backdrop-filter: blur(var(--am-blur)) saturate(1.4);
+  padding: 12px 0;
+  border-block-end: 1px solid var(--am-line-soft);
 }
 
 /* Литография вписывается целиком: обрезка съедала бы слово. Подложка светлая во всех темах:
@@ -461,13 +475,13 @@ watch(studioId, () => {
 .am-studio__logo {
   flex: 0 0 auto;
   box-sizing: border-box;
-  width: 84px;
-  height: 54px;
-  padding: 6px 8px;
+  width: 66px;
+  height: 40px;
+  padding: 4px 6px;
   object-fit: contain;
   background: color-mix(in srgb, #fff 90%, transparent);
   border: 1px solid var(--am-line-soft);
-  border-radius: var(--am-r-m);
+  border-radius: 6px;
 }
 
 .am-studio__text {
@@ -485,7 +499,23 @@ watch(studioId, () => {
 }
 
 .am-studio-grid {
-  grid-template-columns: repeat(auto-fit, minmax(var(--am-tile), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--am-tile)), 1fr));
+}
+
+.am-studio-body .am-studio-grid {
+  --am-tile: 126px;
+
+  padding-block: 4px;
+}
+
+.am-studio-more {
+  justify-self: start;
+  border-radius: 6px;
+}
+
+.am-studio-error {
+  display: grid;
+  gap: 8px;
 }
 
 /* Заглушка — элемент сетки, а общий .am-hold в слое тем сам сетка. */
@@ -493,11 +523,6 @@ watch(studioId, () => {
   display: flex;
   flex-direction: column;
   gap: 9px;
-}
-
-.am-hold__art {
-  display: block;
-  aspect-ratio: 2 / 3;
 }
 
 .am-hold__line {

@@ -6,6 +6,7 @@ export type FeatureKey = 'player' | 'lists' | 'transfer' | 'cloud'
 export interface OnboardingAssets {
   icon: string
   desktop?: { background: Component }
+  phone?: { pushBackStop: (handler: () => boolean) => () => void }
   television?: {
     documentCodes: Readonly<Record<(typeof DOCUMENTS)[number]['id'], string>>
     repositoryCode: string
@@ -21,27 +22,27 @@ export const SLIDES = [
   { kind: 'welcome', title: 'Добро пожаловать в AniMori!' },
   {
     kind: 'feature',
-    title: 'Смотрите аниме',
+    title: 'Просмотр аниме',
     scene: 'player',
-    description: 'Продолжайте с того места, где остановились.',
+    description: 'Воспроизведение продолжается с сохранённой позиции.',
   },
   {
     kind: 'feature',
-    title: 'Ведите свой список',
+    title: 'Мой список',
     scene: 'lists',
-    description: 'Ведите список по статусам, отмечайте серии и ставьте оценки.',
+    description: 'Статусы, отметки о просмотренных сериях и оценки.',
   },
   {
     kind: 'feature',
-    title: 'Переносите списки',
+    title: 'Перенос списков',
     scene: 'transfer',
-    description: 'Переносите записи из других сервисов и сохраняйте свой список в XML.',
+    description: 'Импорт записей из других сервисов и экспорт списка в XML.',
   },
   {
     kind: 'feature',
-    title: 'Сохраняйте копию в облаке',
+    title: 'Облачная копия',
     scene: 'cloud',
-    description: 'Сохраните список на Яндекс Диске и восстановите его на другом устройстве.',
+    description: 'Копию списка на Яндекс Диске можно восстановить на другом устройстве.',
   },
   { kind: 'providers', title: 'Источники данных' },
   { kind: 'agreement', title: 'Политика и условия' },
@@ -51,15 +52,15 @@ export const SLIDES = [
 export const TV_FEATURE_SLIDES: Partial<Record<FeatureKey, Slide>> = {
   transfer: {
     kind: 'feature',
-    title: 'Переносите списки',
+    title: 'Перенос списков',
     scene: 'transfer',
-    description: 'Импортируйте список из профиля Шикимори.',
+    description: 'Импорт списка из профиля Шикимори.',
   },
   cloud: {
     kind: 'feature',
-    title: 'Восстановите список',
+    title: 'Восстановление списка',
     scene: 'cloud',
-    description: 'Введите ссылку или код копии с Яндекс Диска.',
+    description: 'Для восстановления нужна ссылка или код копии с Яндекс Диска.',
   },
 }
 
@@ -74,7 +75,7 @@ export const PROVIDERS = [
   {
     title: 'Шикимори',
     description: 'Русские названия, описания и импорт списков',
-    url: 'https://shikimori.io/api/doc',
+    url: 'https://shiki-mori.com/api/doc',
   },
   {
     title: 'Kodik',

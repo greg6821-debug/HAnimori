@@ -6,16 +6,18 @@ import App from './App.vue'
 import { startAppearance } from './appearance'
 import { seen } from './see-tile'
 import { startInsets } from './insets'
-import { startTapFeedback } from './tap-feedback'
 import { tip } from './tip'
 import { isWeakPlatform, markPlatform } from './platform'
 import { startUpdateCheck } from './update'
 import { eachEntry, initCollection } from '@/core/collection'
 import { warmLooks } from '@/core/media-looks'
+import { startKodikIndex } from '@/core/kodik-index'
 import { initDatasetNames, updateDatasetNamesInBackground } from '@/core/dataset-names'
 import { loadSettings } from '@/core/settings'
 import { installGlobalErrorHandlers } from '@/utils/logger'
 import { needsOnboarding } from '../../../../packages/onboarding/src/first-launch'
+import { dismissBoot, waitForIntro } from '../../../../packages/startup/boot'
+import { startTapFeedback } from './tap-feedback'
 import { initSplash } from './splash'
 
 // Стиль всплывающих подписей: плашка в body, и scoped-правила
@@ -33,17 +35,9 @@ markPlatform()
 startInsets()
 startTapFeedback()
 
-/// Снимает заставку из index.html: она стоит отдельным узлом рядом с корнем, а Vue не стирает содержимое корня,
-/// а дописывает своё — знак висел бы под окном. Снимается сразу после монтирования, до него — нельзя.
-function hideBoot(): void {
-  document.getElementById('boot')?.remove()
-}
-
-/// Настройки поднимаются до первой отрисовки: от них зависит отбор 18+ и источник названий; ошибок `loadSettings`
-/// не бросает — без хранилища остаются дефолты. Коллекция идёт после монтирования, датасет — фоном.
 async function start(): Promise<void> {
-  // Настройки поднимаются до первой отрисовки: от них зависит отбор 18+ и источник названий; ошибок `loadSettings`
-  // не бросит — без хранилища остаются дефолты. Коллекция идёт после монтирования, датасет — фоном.
+  // Читаем локальные имена параллельно с настройками, до первого показа постеров.
+  const datasetReady = initDatasetNames().catch(() => false)
   await loadSettings()
 
   // Тема ставится до первой отрисовки: светлое окно, темнеющее на глазах, читается как поломка.
@@ -54,11 +48,12 @@ async function start(): Promise<void> {
 
   if (isTauri() && (await needsOnboarding())) {
     const { assets, showOnboarding } = await import('./onboarding')
-    await showOnboarding(root as HTMLElement, assets, hideBoot)
+    await waitForIntro()
+    await showOnboarding(root as HTMLElement, assets, dismissBoot)
   }
   // Круг приветствий служит признаком прежнего запуска, поэтому первая запись
   // делается после завершения знакомства.
-  await initSplash().catch(() => undefined)
+  await Promise.all([initSplash().catch(() => undefined), datasetReady])
 
   // Подписи v-tip и v-seen регистрируются на всё приложение: импорт в каждый файл был бы шумом,
   // а у наблюдателя показа плитки один на всё окно — место ему тоже здесь.
@@ -66,8 +61,6 @@ async function start(): Promise<void> {
     .directive('tip', tip)
     .directive('seen', seen)
     .mount(root as HTMLElement)
-
-  hideBoot()
 
   // Ошибка подъёма окно не роняет: список просто останется пустым до первого действия, причина уйдёт в журнал.
   try {
@@ -77,7 +70,7 @@ async function start(): Promise<void> {
     console.error('AniMori: список не поднялся из снимка', e)
   }
 
-  void initDatasetNames()
+  startKodikIndex()
   updateDatasetNamesInBackground()
 
   // Сверка версии — только на приставке: установку оттуда отдаёт системе оболочка,

@@ -190,7 +190,7 @@ export function usePlayer(mediaId: Ref<number>): PlayerView {
 
       if (found === null) {
         if (!quiet) {
-          trouble.value = 'Источник не дал ссылку на эту серию. Попробуйте другую озвучку.'
+          trouble.value = 'Источник не дал ссылку на эту серию. Можно выбрать другую озвучку.'
         }
         return false
       }
@@ -199,7 +199,8 @@ export function usePlayer(mediaId: Ref<number>): PlayerView {
       if (!isStreamFresh(found)) {
         Logger('WARN', `Плеер: источник ${row.sourceId} отдаёт только просроченные ссылки`)
         if (!quiet) {
-          trouble.value = 'Источник отдаёт только просроченные ссылки. Попробуйте другую озвучку.'
+          trouble.value =
+            'Источник отдаёт только просроченные ссылки. Можно выбрать другую озвучку.'
         }
         return false
       }
@@ -323,7 +324,7 @@ export function usePlayer(mediaId: Ref<number>): PlayerView {
       if (mine !== run) return
 
       if (!found) {
-        trouble.value = 'Сервер не отдал это аниме. Попробуйте позже.'
+        trouble.value = 'Сервер не вернул карточку аниме. Запрос можно повторить позже.'
         return
       }
 
@@ -399,6 +400,12 @@ export function usePlayer(mediaId: Ref<number>): PlayerView {
 
   /** Переспросить ссылки открыто: человек уже смотрит на отказ. */
   function refresh(): void {
+    // Если ошибка произошла до выбора серии, запрашивать её ссылку ещё рано.
+    if (!episode.value) {
+      void load()
+      return
+    }
+
     trouble.value = ''
     void resolve(++run)
   }
