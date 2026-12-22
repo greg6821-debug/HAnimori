@@ -47,10 +47,6 @@
       'side';
   }
 
-  .am-play:not(.am-play--wide) .am-play__side {
-    contain: none;
-  }
-
   .am-play:not(.am-play--wide) .am-play__list {
     --am-episode-columns: 2;
 
@@ -783,21 +779,34 @@
 
 /* Списки */
 
+/* Сайдбар — колонка целиком: шапка прилипает сверху, полки идут вниз, ничего
+   не выливается за пределы и не ложится на соседние блоки сетки. */
 .am-play__side {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   min-width: 0;
   min-height: 0;
-  grid-template-rows: auto minmax(0, 1fr);
   align-self: stretch;
   grid-area: side;
-  contain: size;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--am-scroll) transparent;
+  scrollbar-width: thin;
 }
 
+/* Шапка прилипает: выбор озвучки и субтитров виден всегда, докуда ни прокрутил
+   бы список серий — назад переходить не надо, кнопка сама под рукой. */
 .am-play__queue-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
   display: grid;
+  flex: none;
   gap: 9px;
   margin-bottom: 4px;
-  padding-bottom: 8px;
+  padding: 2px 2px 8px;
+  background: var(--am-bg);
   border-bottom: 1px solid var(--am-line-soft);
 }
 
@@ -845,6 +854,18 @@
   color: var(--am-dim);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+/* Полка групп Hentasis: сама по себе, без отъёма места у серий. */
+.am-play__list[data-zone='voices'] {
+  flex: none;
+  max-height: 240px;
+}
+
+/* Полка серий забирает остаток высоты, но не тонет: минимум для пары плиток. */
+.am-play__list[data-zone='episodes'] {
+  flex: 1 1 auto;
+  min-height: 150px;
 }
 
 .am-play__list {
@@ -907,6 +928,65 @@
   width: 2px;
   background: var(--am-accent);
   content: '';
+}
+
+/* Строки без превью (группы и файлы Hentasis): обычный ряд, а не сетка с плиткой. */
+.am-play__item--plain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Выбранная строка: у kodik-серий подсвечивает aria-current, у hx-строк — класс. */
+.am-play__item--on {
+  background: rgb(var(--am-accent-rgb) / 0.16);
+}
+
+.am-play__item--on .am-play__word-cut {
+  color: var(--am-accent);
+}
+
+.am-play__item--plain .am-play__word-cut {
+  flex: 1 1 auto;
+}
+
+.am-play__word-cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.am-play__src {
+  flex: none;
+  color: var(--am-dim);
+  font-size: 11px;
+}
+
+.am-play__time {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--am-dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.am-play__num {
+  flex: none;
+  min-width: 1.6ch;
+  color: var(--am-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ящик раздела в сайдбаре: рамка и воздух вокруг содержимого. */
+.am-play__box {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--am-line-soft);
+  border-radius: var(--am-r-m);
+  background: var(--am-fill-1);
 }
 
 .am-play__thumb {
@@ -1128,6 +1208,11 @@
 
 .am-play--wide .am-play__list {
   scrollbar-color: rgb(255 255 255 / 0.28) transparent;
+}
+
+/* В театре шапка прилипает к стеклу панели, а не к странице. */
+.am-play--wide .am-play__queue-head {
+  background: color-mix(in srgb, var(--am-scrim) 92%, transparent);
 }
 
 .am-play--wide .am-play__voice {
