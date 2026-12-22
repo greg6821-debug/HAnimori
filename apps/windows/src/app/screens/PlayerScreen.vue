@@ -474,6 +474,12 @@ const hxTouched = computed<boolean>(
     hentasis.state.matchedUrls.some((u) => u !== ''),
 )
 
+/** Умеет ли кадр апскейл прямо сейчас: под заслонкой нечего улучшать, а в окошке
+ * и на трансляции движок картинку не видит. */
+const canUpscale = computed(
+  () => !veil.value && !pipOn.value && castState.value !== 'on' && castState.value !== 'linking',
+)
+
 /** Что написано на заслонке: случаев без ссылки три, и путать их нельзя — при смене озвучки
  * серия выбрана и ждёт ссылки, а «Серия не выбрана» читалось как сброс выбора. */
 const veilWord = computed<string>(() => {
@@ -1855,7 +1861,11 @@ onBeforeUnmount(() => {
               >
                 <span class="am-play__num">{{ pos + 1 }}</span>
                 <span class="am-play__word-cut">{{ item.file.label }}</span>
-                <span v-if="hxSeenShare(hxVoice, pos) > 0" class="am-play__seen" aria-hidden="true">
+                <span
+                  v-if="hxSeenShare(hxVoice, pos) > 0"
+                  class="am-play__seen"
+                  aria-hidden="true"
+                >
                   <span
                     class="am-play__seen-fill"
                     :style="{ width: hxSeenShare(hxVoice, pos) + '%' }"
