@@ -1835,7 +1835,7 @@ onBeforeUnmount(() => {
           <ul v-if="hxGroups.length > 0" class="am-play__list" data-zone="voices">
             <li v-for="(group, gi) in hxGroups" :key="`hx-${gi}`">
               <button
-                class="am-play__item"
+                class="am-play__item am-play__item--plain"
                 :class="{ 'am-play__item--on': hxVoice === gi }"
                 type="button"
                 @click="pickHxVoice(gi)"
@@ -1854,7 +1854,7 @@ onBeforeUnmount(() => {
           <ul v-if="hxGroup !== null" class="am-play__list" data-zone="episodes">
             <li v-for="(item, pos) in hxGroup.items" :key="item.file.url">
               <button
-                class="am-play__item"
+                class="am-play__item am-play__item--plain"
                 :class="{ 'am-play__item--on': hentasis.state.picked === item.index }"
                 type="button"
                 @click="pickHxEpisode(hxVoice, pos)"
