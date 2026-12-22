@@ -49,11 +49,17 @@ const showWall = computed(
 }
 
 /* Колонки фиксированной ширины = ширине карточки в сайдбаре; направо — чтобы
-   первый столбец встал под сайдбар. Если сайдбар слева — убери direction: rtl. */
+   первый столбец встал под сайдбар. Если сайдбар слева — убери direction: rtl.
+   Стена ограничена по высоте и листается сама: иначе её неявная строка грида
+   отнимает высоту у плеера и на малом окне давит его до нуля. */
 .am-hxo__wall {
   columns: var(--hx-card-w, 260px);
   column-gap: 10px;
   direction: rtl;
+  max-height: clamp(180px, 32dvh, 480px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 
 .am-hxo__card {
