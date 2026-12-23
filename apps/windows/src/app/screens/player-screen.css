@@ -28,21 +28,17 @@
   flex: 1;
   min-height: 0;
   grid-template-columns: minmax(0, 1fr) clamp(270px, 26%, 350px);
-  grid-template-rows: auto minmax(0, 1fr);
-  grid-template-areas:
-    'head head'
-    'stage side';
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: 'stage side';
   column-gap: var(--am-gap);
-  row-gap: 16px;
   align-items: start;
 }
 
 @container am-player (max-width: 930px) {
   .am-play:not(.am-play--wide) {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
     grid-template-areas:
-      'head'
       'stage'
       'side';
   }
@@ -779,6 +775,78 @@
 
 /* Списки */
 
+/* Шапка в столбце сайдбара: заголовок с номером серии над «Сериями», кнопки окна
+   по углам верхней строки. Кадру остаётся вся высота страницы — своей строки
+   в сетке у шапки больше нет. */
+.am-play__cardhead {
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'back reload'
+    'title title';
+  gap: 2px 8px;
+}
+
+.am-play__cardhead .am-play__back {
+  grid-area: back;
+}
+
+.am-play__cardhead .am-play__reload {
+  grid-area: reload;
+}
+
+.am-play__cardhead .am-play__title {
+  grid-area: title;
+}
+
+/* Заголовок в узком столбце: скромнее, чем на всю ширину страницы, и в две строки. */
+.am-play__cardhead .am-play__name {
+  font-size: clamp(16px, 1.3vw, 19px);
+}
+
+.am-play__cardhead .am-play__sub {
+  margin-top: 3px;
+}
+
+/* Кнопка окна: та же, что жила в рамке, только теперь в правом верхнем углу столбца. */
+.am-play__reload {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  justify-self: end;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--am-dim);
+  cursor: pointer;
+  transition:
+    color var(--am-fast) var(--am-ease),
+    background-color var(--am-fast) var(--am-ease);
+}
+
+.am-play__reload:is(:hover, :focus-visible) {
+  color: var(--am-text);
+  background: var(--am-fill-1);
+}
+
+.am-play__reload:focus-visible {
+  outline: 2px solid var(--am-accent);
+  outline-offset: 1px;
+}
+
+.am-play__reload-mark {
+  width: 18px;
+  height: 18px;
+  transition: transform var(--am-mid) var(--am-ease);
+}
+
+.am-play__reload:hover .am-play__reload-mark {
+  transform: rotate(24deg);
+}
+
 /* Сайдбар — колонка целиком: шапка прилипает сверху, полки идут вниз, ничего
    не выливается за пределы и не ложится на соседние блоки сетки. */
 .am-play__side {
@@ -1131,6 +1199,16 @@
 .am-play--wide .am-play__sub {
   color: rgb(255 255 255 / 0.72);
   text-shadow: 0 1px 6px rgb(0 0 0 / 0.6);
+}
+
+/* В театре шапка столбца живёт на тёмном стекле панели: кнопка окна и заголовок светлеют. */
+.am-play--wide .am-play__reload {
+  color: rgb(255 255 255 / 0.75);
+}
+
+.am-play--wide .am-play__reload:is(:hover, :focus-visible) {
+  color: #fff;
+  background: rgb(255 255 255 / 0.12);
 }
 
 .am-play--wide .am-play__deck {
