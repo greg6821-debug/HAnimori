@@ -50,12 +50,32 @@ function close(): void {
   open.value = false
 }
 
+/** Ближайший предок, который режет высоту (скролл-область или overflow): выпадающий
+ * список видно только внутри его пределов, поэтому свободное место меряем по нему,
+ * а не по окну. Иначе в сайдбаре плеера список открывался вверх — под кадр,
+ * где его срезало overflow сайдбара, и озвучка становилась недоступной. */
+function clipRect(from: HTMLElement): DOMRect | null {
+  let el: HTMLElement | null = from.parentElement
+  while (el !== null) {
+    if (el === document.body) return null
+    const cut = getComputedStyle(el).overflowY
+    if (cut === 'auto' || cut === 'scroll' || cut === 'hidden' || cut === 'clip') {
+      return el.getBoundingClientRect()
+    }
+    el = el.parentElement
+  }
+  return null
+}
+
 function fitDrop(): void {
   if (!props.fitViewport || !open.value || !trigger.value || !list.value) return
 
   const box = trigger.value.getBoundingClientRect()
-  const above = box.top - EDGE_GAP
-  const below = window.innerHeight - box.bottom - EDGE_GAP
+  const clip = clipRect(trigger.value)
+  const ceiling = clip !== null ? clip.top : EDGE_GAP
+  const floor = clip !== null ? clip.bottom : window.innerHeight - EDGE_GAP
+  const above = box.top - ceiling - EDGE_GAP
+  const below = floor - box.bottom - EDGE_GAP
   const desired = Math.min(DROP_LIMIT, list.value.scrollHeight + 2)
   opensUp.value = below < desired && above > below
   maxHeight.value = Math.max(0, Math.min(DROP_LIMIT, opensUp.value ? above : below))
