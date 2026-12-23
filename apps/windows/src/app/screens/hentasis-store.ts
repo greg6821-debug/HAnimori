@@ -220,8 +220,13 @@ async function loadSlot(slot: number, url: string, remember: boolean): Promise<b
 
     if (remember) {
       const map = readLinks()
-      const record = map[String(state.animeId)] ?? { urls: [null, null, null] }
+      const key = String(state.animeId)
+      const record = map[key] ?? { urls: [null, null, null] }
       record.urls[slot] = url
+      // Свежую запись надо вернуть в карту: без этого writeLinks писал назад
+      // пустую карту — слоты 2 и 3 не сохранялись вовсе, а слот 1 казался
+      // сохранённым только потому, что автопоиск заполнял его при каждом входе.
+      map[key] = record
       writeLinks(map)
     }
 
