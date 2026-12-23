@@ -24,8 +24,10 @@ import { Logger } from '@/utils/logger'
 import HentasisBox from './HentasisBox.vue'
 import HentasisStage from './HentasisStage.vue'
 import { hentasis } from './hentasis-store'
+import { flushTierLists } from './tier-lists'
 import EmptyMark from '../components/EmptyMark.vue'
 import PickBox from '../components/PickBox.vue'
+import TileMark from '../components/TileMark.vue'
 import PlayerUpscale from '../../../../../packages/player-upscale/src/PlayerUpscale.vue'
 import {
   qualityLabel,
@@ -1144,6 +1146,12 @@ function onDown(event: PointerEvent): void {
   menu.value = ''
 }
 
+/** Кнопка окна: обновление целиком, как в рамке на других экранах —
+ * в шапке экрана просмотра её больше нет. */
+function reloadWindow(): void {
+  void flushTierLists().then(() => window.location.reload())
+}
+
 /** «Назад»: сначала закрываем открытое, потом театр и только потом экран. */
 function doExit(): void {
   if (menu.value !== '' || listOpen.value) {
@@ -1542,7 +1550,9 @@ onBeforeUnmount(() => {
         @pointermove="wake"
       >
         <div class="am-play__main">
-          <div class="am-play__head" data-zone="head">
+          <!-- Шапка только в театре: лежит накладкой поверх кадра. На странице её
+               роль несёт шапка в столбце сайдбара — кадру остаётся вся высота. -->
+          <div v-if="wide" class="am-play__head" data-zone="head">
             <button class="am-play__back" type="button" data-tip="Назад к карточке" @click="doExit">
               <Icon :line="LINE.left" />
               <span class="am-play__back-word">Карточка</span>
@@ -1809,6 +1819,30 @@ onBeforeUnmount(() => {
           class="am-play__side"
           aria-label="Очередь серий"
         >
+          <!-- Шапка в столбце: заголовок с номером серии над «Сериями», кнопки окна
+               по углам — «Карточка» слева, перезагрузка в правом верхнем углу. -->
+          <div class="am-play__cardhead" data-zone="head">
+            <button class="am-play__back" type="button" data-tip="Назад к карточке" @click="doExit">
+              <Icon :line="LINE.left" />
+              <span class="am-play__back-word">Карточка</span>
+            </button>
+
+            <button
+              class="am-play__reload"
+              type="button"
+              data-tip="Перезагрузить окно"
+              aria-label="Перезагрузить окно"
+              @click="reloadWindow"
+            >
+              <TileMark name="reload" class="am-play__reload-mark" />
+            </button>
+
+            <div class="am-play__title">
+              <h2 class="am-play__name">{{ mainTitle }}</h2>
+              <p v-if="subLine" class="am-play__sub">{{ subLine }}</p>
+            </div>
+          </div>
+
           <div class="am-play__queue-head">
             <div class="am-play__queue-title">
               <h3 class="am-play__h">Серии</h3>
@@ -1861,11 +1895,7 @@ onBeforeUnmount(() => {
               >
                 <span class="am-play__num">{{ pos + 1 }}</span>
                 <span class="am-play__word-cut">{{ item.file.label }}</span>
-                <span
-                  v-if="hxSeenShare(hxVoice, pos) > 0"
-                  class="am-play__seen"
-                  aria-hidden="true"
-                >
+                <span v-if="hxSeenShare(hxVoice, pos) > 0" class="am-play__seen" aria-hidden="true">
                   <span
                     class="am-play__seen-fill"
                     :style="{ width: hxSeenShare(hxVoice, pos) + '%' }"
