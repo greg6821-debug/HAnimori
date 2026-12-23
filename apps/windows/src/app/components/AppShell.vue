@@ -162,7 +162,9 @@ async function onReload(): Promise<void> {
     </aside>
 
     <div class="am-body">
-      <header class="am-top">
+      <!-- На экране просмотра шапки нет: слово экрана и кнопка окна жили бы над кадром
+           и отнимали у него высоту; их роль несёт шапка в столбце сайдбара плеера. -->
+      <header v-if="active !== 'player'" class="am-top">
         <button
           v-if="canGoBack"
           v-tip="'Назад'"
@@ -537,10 +539,6 @@ async function onReload(): Promise<void> {
 
 .am-shell--player :is(.am-body, .am-view, .am-view__hold) {
   min-height: 0;
-}
-
-.am-shell--player .am-top {
-  flex-shrink: 0;
 }
 
 .am-shell--player .am-view {
